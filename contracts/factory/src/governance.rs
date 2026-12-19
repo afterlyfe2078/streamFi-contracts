@@ -192,6 +192,68 @@ pub struct FeeCollectorUpdateProposal {
     pub eta_ledger: u32,
 }
 
+/// Pending stream WASM hash change, activated only after `MIN_DELAY` ledgers (#1010).
+#[soroban_sdk::contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WasmUpgradeProposal {
+    pub new_wasm_hash: BytesN<32>,
+    pub proposed_at_ledger: u32,
+    pub eta_ledger: u32,
+}
+
+/// Stages a stream WASM hash change behind the `MIN_DELAY` timelock (#1010).
+///
+/// Only one change may be pending at a time. The current hash is not changed here.
+pub fn propose_wasm_upgrade(env: &Env, new_wasm_hash: &BytesN<32>) -> Result<u32, Error> {
+    if *new_wasm_hash == BytesN::from_array(env, &[0u8; 32]) {
+        return Err(Error::InvalidWasmHash);
+    }
+    let current: BytesN<32> = env
+        .storage()
+        .instance()
+        .get(&DataKey::StreamWasmHash)
+        .ok_or(Error::NotInitialized)?;
+    if current == *new_wasm_hash {
+        return Err(Error::InvalidWasmHash);
+    }
+    if env.storage().instance().has(&DataKey::PendingWasmUpgrade) {
+        return Err(Error::WasmUpgradeAlreadyPending);
+    }
+    let current_ledger = env.ledger().sequence();
+    let eta_ledger = current_ledger.saturating_add(MIN_DELAY);
+    let proposal = WasmUpgradeProposal {
+        new_wasm_hash: new_wasm_hash.clone(),
+        proposed_at_ledger: current_ledger,
+        eta_ledger,
+    };
+    env.storage()
+        .instance()
+        .set(&DataKey::PendingWasmUpgrade, &proposal);
+    events::wasm_upgrade_proposed(env, new_wasm_hash, eta_ledger);
+    Ok(eta_ledger)
+}
+
+/// Activates a staged stream WASM hash change once its timelock has elapsed (#1010).
+pub fn execute_wasm_upgrade(env: &Env) -> Result<(), Error> {
+    let proposal: WasmUpgradeProposal = env
+        .storage()
+        .instance()
+        .get(&DataKey::PendingWasmUpgrade)
+        .ok_or(Error::NoPendingWasmUpgrade)?;
+    if env.ledger().sequence() < proposal.eta_ledger {
+        return Err(Error::TimelockNotMet);
+    }
+    env.storage().instance().remove(&DataKey::PendingWasmUpgrade);
+    crate::deploy::set_stream_wasm_hash(env, &proposal.new_wasm_hash)?;
+    events::wasm_upgrade_executed(env, &proposal.new_wasm_hash);
+    Ok(())
+}
+
+/// Read pending stream WASM upgrade, if any (#1010).
+pub fn pending_wasm_upgrade(env: &Env) -> Option<WasmUpgradeProposal> {
+    env.storage().instance().get(&DataKey::PendingWasmUpgrade)
+}
+
 /// Proposes a protocol fee update subject to a timelock delay of at least `MIN_DELAY` ledgers (Issue #766).
 pub fn propose_fee_update(env: &Env, proposed_fee_bps: u32) -> Result<u32, Error> {
     if proposed_fee_bps > 10_000 {
@@ -450,6 +512,19 @@ mod tests {
     use crate::{DripFactory, DripFactoryClient};
     use soroban_sdk::testutils::{Events as _, Ledger as _};
 
+    /// Moves the ledger forward by the full timelock so a staged upgrade can execute.
+    fn advance_past_timelock(env: &Env) {
+        let seq = env.ledger().sequence();
+        env.ledger().set_sequence_number(seq + super::MIN_DELAY);
+    }
+
+    /// Stages an upgrade, waits out the timelock, then activates it (#1010).
+    fn upgrade_after_timelock(env: &Env, client: &DripFactoryClient<'static>, hash: &BytesN<32>) {
+        client.upgrade_stream_wasm(hash);
+        advance_past_timelock(env);
+        client.execute_stream_wasm_upgrade();
+    }
+
     /// Registers and initialises a factory with `[1; 32]` as its stream WASM hash.
     /// Auth is mocked so the governor-gated upgrade path authorises automatically.
     fn factory(env: &Env) -> (Address, DripFactoryClient<'static>) {
@@ -485,7 +560,7 @@ mod tests {
         env.ledger().set_sequence_number(100);
         let new_hash = BytesN::from_array(&env, &[2u8; 32]);
 
-        client.upgrade_stream_wasm(&new_hash);
+        upgrade_after_timelock(&env, &client, &new_hash);
 
         assert_eq!(client.stream_wasm_hash(), new_hash);
         let history = client.wasm_version_history();
@@ -493,29 +568,34 @@ mod tests {
         let v2 = history.get(1).unwrap();
         assert_eq!(v2.version_number, 2);
         assert_eq!(v2.wasm_hash, new_hash);
-        assert_eq!(v2.deployed_at_ledger, 100);
+        assert_eq!(v2.deployed_at_ledger, 100 + super::MIN_DELAY);
     }
 
     #[test]
     fn superseded_version_emits_a_deprecation_notice() {
         let env = Env::default();
         let (_, client) = factory(&env);
+        let new_hash = BytesN::from_array(&env, &[2u8; 32]);
+        client.upgrade_stream_wasm(&new_hash);
+        advance_past_timelock(&env);
         let before = env.events().all().len();
 
-        client.upgrade_stream_wasm(&BytesN::from_array(&env, &[2u8; 32]));
+        client.execute_stream_wasm_upgrade();
 
-        // One `StreamContractUpgraded` plus one deprecation notice for version 1.
-        assert_eq!(env.events().all().len(), before + 2);
+        // `StreamContractUpgraded`, the deprecation notice for version 1, and `wasm_upgrade_executed`.
+        assert_eq!(env.events().all().len(), before + 3);
     }
 
     #[test]
-    fn re_setting_the_current_hash_records_nothing() {
+    fn re_setting_the_current_hash_is_rejected() {
         let env = Env::default();
         let (_, client) = factory(&env);
         let before_events = env.events().all().len();
 
-        client.upgrade_stream_wasm(&BytesN::from_array(&env, &[1u8; 32]));
+        let result = client.try_upgrade_stream_wasm(&BytesN::from_array(&env, &[1u8; 32]));
 
+        assert!(result.is_err());
+        assert!(client.pending_stream_wasm_upgrade().is_none());
         assert_eq!(client.wasm_version_history().len(), 1);
         assert_eq!(env.events().all().len(), before_events);
     }
@@ -542,7 +622,7 @@ mod tests {
                 .remove(&DataKey::WasmVersionHistory);
         });
 
-        client.upgrade_stream_wasm(&BytesN::from_array(&env, &[2u8; 32]));
+        upgrade_after_timelock(&env, &client, &BytesN::from_array(&env, &[2u8; 32]));
 
         let history = client.wasm_version_history();
         assert_eq!(history.len(), 2);
@@ -551,6 +631,30 @@ mod tests {
         assert_eq!(legacy.wasm_hash, BytesN::from_array(&env, &[1u8; 32]));
         assert_eq!(legacy.deployed_at_ledger, 0);
         assert_eq!(history.get(1).unwrap().version_number, 2);
+    }
+
+    #[test]
+    fn upgrade_cannot_execute_before_the_timelock_elapses() {
+        let env = Env::default();
+        let (_, client) = factory(&env);
+        client.upgrade_stream_wasm(&BytesN::from_array(&env, &[2u8; 32]));
+
+        let result = client.try_execute_stream_wasm_upgrade();
+
+        assert!(result.is_err());
+        assert_eq!(client.stream_wasm_hash(), BytesN::from_array(&env, &[1u8; 32]));
+        assert!(client.pending_stream_wasm_upgrade().is_some());
+    }
+
+    #[test]
+    fn second_upgrade_is_rejected_while_one_is_pending() {
+        let env = Env::default();
+        let (_, client) = factory(&env);
+        client.upgrade_stream_wasm(&BytesN::from_array(&env, &[2u8; 32]));
+
+        let result = client.try_upgrade_stream_wasm(&BytesN::from_array(&env, &[3u8; 32]));
+
+        assert!(result.is_err());
     }
 
     #[test]

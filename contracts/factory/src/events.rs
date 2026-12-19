@@ -170,6 +170,22 @@ pub fn fee_update_proposed(env: &Env, proposed_fee_bps: u32, eta_ledger: u32) {
     );
 }
 
+/// Emitted when a stream WASM upgrade is proposed (#1010).
+pub fn wasm_upgrade_proposed(env: &Env, new_wasm_hash: &soroban_sdk::BytesN<32>, eta_ledger: u32) {
+    env.events().publish(
+        (Symbol::new(env, "wasm_upgrade_proposed"),),
+        (new_wasm_hash.clone(), eta_ledger),
+    );
+}
+
+/// Emitted when a timelocked stream WASM upgrade is executed (#1010).
+pub fn wasm_upgrade_executed(env: &Env, new_wasm_hash: &soroban_sdk::BytesN<32>) {
+    env.events().publish(
+        (Symbol::new(env, "wasm_upgrade_executed"),),
+        (new_wasm_hash.clone(),),
+    );
+}
+
 /// Emitted when a timelocked protocol fee update is executed (Issue #766).
 pub fn fee_update_executed(env: &Env, old_fee_bps: u32, new_fee_bps: u32) {
     env.events().publish(

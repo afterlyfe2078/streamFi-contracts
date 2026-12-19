@@ -84,4 +84,8 @@ pub enum Error {
     WasmHashNotRegistered = 310,
     /// Factory is paused and cannot deploy new streams (#962).
     FactoryPaused = 311,
+    /// No stream WASM upgrade is pending (#1010).
+    NoPendingWasmUpgrade = 312,
+    /// A stream WASM upgrade is already pending (#1010).
+    WasmUpgradeAlreadyPending = 313,
 }

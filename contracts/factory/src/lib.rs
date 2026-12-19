@@ -1127,8 +1127,35 @@ impl DripFactory {
         Ok(out)
     }
 
-    pub fn upgrade_stream_wasm(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), Error> {
-        deploy::set_stream_wasm_hash(&env, &new_wasm_hash)
+    /// Stages a stream WASM hash change (governor only). The change takes effect only
+    /// after `MIN_DELAY` ledgers, via [`Self::execute_stream_wasm_upgrade`] (#1010).
+    /// Returns the ledger at which execution is allowed.
+    pub fn upgrade_stream_wasm(env: Env, new_wasm_hash: BytesN<32>) -> Result<u32, Error> {
+        let governor: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::GovernorAddress)
+            .ok_or(Error::NotInitialized)?;
+        governor.require_auth();
+        ttl::bump_instance(&env);
+        governance::propose_wasm_upgrade(&env, &new_wasm_hash)
+    }
+
+    /// Activates the staged stream WASM hash change once its timelock has elapsed (#1010).
+    pub fn execute_stream_wasm_upgrade(env: Env) -> Result<(), Error> {
+        let governor: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::GovernorAddress)
+            .ok_or(Error::NotInitialized)?;
+        governor.require_auth();
+        ttl::bump_instance(&env);
+        governance::execute_wasm_upgrade(&env)
+    }
+
+    /// Read-only: the staged stream WASM upgrade, if any (#1010).
+    pub fn pending_stream_wasm_upgrade(env: Env) -> Option<governance::WasmUpgradeProposal> {
+        governance::pending_wasm_upgrade(&env)
     }
 
     /// Read-only: full stream WASM version history, oldest first (Issue #902).
