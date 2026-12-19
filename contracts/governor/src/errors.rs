@@ -49,4 +49,8 @@ pub enum Error {
     QuorumNotReached = 22,
     /// Timelock delay has not yet elapsed for proposal execution.
     TimelockNotElapsed = 23,
+    /// Voting has not opened for this proposal yet (#1157).
+    VotingNotStarted = 24,
+    /// The proposal's snapshot ledger is zero or lies in the future (#1157).
+    InvalidSnapshotLedger = 25,
 }
