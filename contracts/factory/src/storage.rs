@@ -52,6 +52,16 @@ pub enum DataKey {
     /// Value: `u64` — the next stream ID to assign
     StreamCount,
 
+    /// **Instance storage.** Total number of streams ever created.
+    /// Key: `DataKey::TotalStreamCount` (no inner type, discriminant only)
+    /// Value: `u64` — cumulative count across all time (never decrements)
+    TotalStreamCount,
+
+    /// **Instance storage.** Number of streams currently active (not cancelled).
+    /// Key: `DataKey::ActiveStreamCount` (no inner type, discriminant only)
+    /// Value: `u64` — count of streams where `FLAG_CANCELLED` is not set
+    ActiveStreamCount,
+
     /// **Persistent storage.** Maps stream ID to its deployed contract address.
     /// Key: `DataKey::StreamAddr(u64)` — the stream's unique ID
     /// Value: `Address` — the on-chain address of the deployed DripStream contract
