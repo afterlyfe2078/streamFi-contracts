@@ -640,3 +640,38 @@ mod interpolate_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod helper_tests {
+    // Commit 1 (test-first): these reference helpers that commit 2 adds.
+    // They do not compile on main until the helpers exist.
+    use super::*;
+
+    #[test]
+    fn cliff_accrual_is_zero_before_cliff() {
+        assert_eq!(cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 149), Ok(0));
+    }
+
+    #[test]
+    fn cliff_accrual_is_linear_from_cliff() {
+        assert_eq!(cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 150), Ok(500));
+        assert_eq!(cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 175), Ok(750));
+        assert_eq!(cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 200), Ok(1_000));
+        assert_eq!(cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 300), Ok(1_000));
+    }
+
+    #[test]
+    fn pro_rata_fee_split_basic() {
+        assert_eq!(pro_rata_fee_split(1_000, 250), Ok((25, 975)));
+    }
+
+    #[test]
+    fn cumulative_paused_duration_sums_intervals() {
+        assert_eq!(cumulative_paused_duration(&[(10, 20), (30, 45)]), 25);
+    }
+
+    #[test]
+    fn cumulative_paused_duration_clock_skew_is_zero() {
+        assert_eq!(cumulative_paused_duration(&[(50, 40)]), 0);
+    }
+}
