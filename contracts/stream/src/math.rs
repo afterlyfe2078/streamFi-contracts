@@ -640,3 +640,47 @@ mod interpolate_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod mul_div_tests {
+    use super::*;
+
+    #[test]
+    fn near_max_intermediate_product_widens_without_overflow() {
+        let env = Env::default();
+        // i128::MAX * 3 does not fit in u128, yet the quotient is exact.
+        assert_eq!(mul_div(&env, i128::MAX, 3, 3).unwrap(), i128::MAX);
+        assert_eq!(
+            mul_div(&env, i128::MAX, u128::MAX, u128::MAX).unwrap(),
+            i128::MAX
+        );
+        assert_eq!(mul_div(&env, i128::MAX - 1, 2, 2).unwrap(), i128::MAX - 1);
+    }
+
+    #[test]
+    fn results_above_i128_max_are_rejected() {
+        let env = Env::default();
+        assert_eq!(
+            mul_div(&env, i128::MAX, 2, 1),
+            Err(Error::ArithmeticOverflow)
+        );
+        assert_eq!(
+            mul_div(&env, i128::MAX, u128::MAX, 1),
+            Err(Error::ArithmeticOverflow)
+        );
+    }
+
+    #[test]
+    fn negative_value_and_zero_divisor_are_rejected() {
+        let env = Env::default();
+        assert_eq!(mul_div(&env, -1, 1, 1), Err(Error::ArithmeticOverflow));
+        assert_eq!(mul_div(&env, 1, 1, 0), Err(Error::ArithmeticOverflow));
+    }
+
+    #[test]
+    fn zero_operands_yield_zero() {
+        let env = Env::default();
+        assert_eq!(mul_div(&env, 0, u128::MAX, 1).unwrap(), 0);
+        assert_eq!(mul_div(&env, i128::MAX, 0, 1).unwrap(), 0);
+    }
+}
