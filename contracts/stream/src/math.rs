@@ -641,6 +641,61 @@ mod interpolate_tests {
     }
 }
 
+#[allow(dead_code)]
+pub fn cliff_adjusted_linear_accrual(
+    total: i128,
+    start_time: u64,
+    cliff_time: u64,
+    end_time: u64,
+    now: u64,
+) -> Result<i128, Error> {
+    if total < 0 {
+        return Err(Error::InvalidAmount);
+    }
+    if end_time <= start_time || cliff_time > end_time {
+        return Err(Error::InvalidTimeRange);
+    }
+    if now < cliff_time {
+        return Ok(0);
+    }
+    if now >= end_time {
+        return Ok(total);
+    }
+    let elapsed = now
+        .checked_sub(start_time)
+        .ok_or(Error::ArithmeticOverflow)?;
+    let duration = end_time
+        .checked_sub(start_time)
+        .ok_or(Error::InvalidTimeRange)?;
+    let product = (total as u128)
+        .checked_mul(elapsed as u128)
+        .ok_or(Error::ArithmeticOverflow)?;
+    let vested = product / duration as u128;
+    i128::try_from(vested).map_err(|_| Error::ArithmeticOverflow)
+}
+
+#[allow(dead_code)]
+pub fn pro_rata_fee_split(amount: i128, fee_bps: u32) -> Result<(i128, i128), Error> {
+    if amount < 0 || fee_bps > 10_000 {
+        return Err(Error::InvalidAmount);
+    }
+    let scaled = amount
+        .checked_mul(fee_bps as i128)
+        .ok_or(Error::ArithmeticOverflow)?;
+    let fee = scaled / 10_000;
+    let net = amount.checked_sub(fee).ok_or(Error::ArithmeticOverflow)?;
+    Ok((fee, net))
+}
+
+#[allow(dead_code)]
+pub fn cumulative_paused_duration(intervals: &[(u64, u64)]) -> u64 {
+    intervals
+        .iter()
+        .fold(0u64, |total, &(paused_at, resumed_at)| {
+            total.saturating_add(resumed_at.saturating_sub(paused_at))
+        })
+}
+
 #[cfg(test)]
 mod helper_tests {
     // Commit 1 (test-first): these reference helpers that commit 2 adds.
