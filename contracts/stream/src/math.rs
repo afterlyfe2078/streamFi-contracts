@@ -730,3 +730,96 @@ mod helper_tests {
         assert_eq!(cumulative_paused_duration(&[(50, 40)]), 0);
     }
 }
+
+#[cfg(test)]
+mod helper_edge_tests {
+    use super::*;
+
+    #[test]
+    fn cliff_accrual_edge_cases() {
+        // zero total vests nothing
+        assert_eq!(cliff_adjusted_linear_accrual(0, 100, 150, 200, 175), Ok(0));
+        // negative total is rejected
+        assert_eq!(
+            cliff_adjusted_linear_accrual(-1, 100, 150, 200, 175),
+            Err(Error::InvalidAmount)
+        );
+        // end must be after start
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 200, 150, 100, 150),
+            Err(Error::InvalidTimeRange)
+        );
+        // cliff must not be after end
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 250, 200, 150),
+            Err(Error::InvalidTimeRange)
+        );
+        // before start, and before cliff, nothing has accrued
+        assert_eq!(cliff_adjusted_linear_accrual(1_000, 100, 100, 200, 50), Ok(0));
+        // cliff equal to end: fully vested at end
+        assert_eq!(cliff_adjusted_linear_accrual(1_000, 100, 200, 200, 200), Ok(1_000));
+        // now far past end clamps to total
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 150, 200, u64::MAX),
+            Ok(1_000)
+        );
+        // rounding floors: 10 * 1 / 3 = 3
+        assert_eq!(cliff_adjusted_linear_accrual(10, 0, 0, 3, 1), Ok(3));
+    }
+
+    #[test]
+    fn cliff_accrual_max_values() {
+        // at end with i128::MAX total returns exactly i128::MAX
+        assert_eq!(
+            cliff_adjusted_linear_accrual(i128::MAX, 0, 0, 2, 2),
+            Ok(i128::MAX)
+        );
+        // mid-schedule with i128::MAX total overflows the u128 product
+        assert_eq!(
+            cliff_adjusted_linear_accrual(i128::MAX, 0, 0, u64::MAX, u64::MAX / 2),
+            Err(Error::ArithmeticOverflow)
+        );
+    }
+
+    #[test]
+    fn pro_rata_fee_split_edge_cases() {
+        assert_eq!(pro_rata_fee_split(0, 250), Ok((0, 0)));
+        assert_eq!(pro_rata_fee_split(1_000, 0), Ok((0, 1_000)));
+        assert_eq!(pro_rata_fee_split(1_000, 10_000), Ok((1_000, 0)));
+        assert_eq!(pro_rata_fee_split(1_000, 10_001), Err(Error::InvalidAmount));
+        assert_eq!(pro_rata_fee_split(-1, 100), Err(Error::InvalidAmount));
+        // rounding: 999 * 1 bps = 0.0999 -> fee 0, no dust created
+        assert_eq!(pro_rata_fee_split(999, 1), Ok((0, 999)));
+        // rounding: 1_000_003 * 333 / 10_000 = 33_300.0999 -> fee 33_300
+        assert_eq!(pro_rata_fee_split(1_000_003, 333), Ok((33_300, 966_703)));
+    }
+
+    #[test]
+    fn pro_rata_fee_split_max_values() {
+        let (fee, net) = pro_rata_fee_split(i128::MAX, 1).unwrap();
+        assert_eq!(fee.checked_add(net), Some(i128::MAX));
+        let q = i128::MAX / 10_000;
+        assert_eq!(pro_rata_fee_split(q, 10_000), Ok((q, 0)));
+        assert_eq!(
+            pro_rata_fee_split(i128::MAX, 2),
+            Err(Error::ArithmeticOverflow)
+        );
+    }
+
+    #[test]
+    fn cumulative_paused_duration_edge_cases() {
+        assert_eq!(cumulative_paused_duration(&[]), 0);
+        assert_eq!(cumulative_paused_duration(&[(5, 5)]), 0);
+        assert_eq!(cumulative_paused_duration(&[(10, 20), (30, 45), (100, 100)]), 25);
+        // a backwards interval contributes 0, forward ones still count
+        assert_eq!(cumulative_paused_duration(&[(50, 40), (10, 20)]), 10);
+    }
+
+    #[test]
+    fn cumulative_paused_duration_saturates_at_max() {
+        assert_eq!(
+            cumulative_paused_duration(&[(0, u64::MAX), (0, u64::MAX)]),
+            u64::MAX
+        );
+    }
+}
