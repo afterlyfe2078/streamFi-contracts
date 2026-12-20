@@ -641,6 +641,21 @@ mod interpolate_tests {
     }
 }
 
+/// Linear accrual over `[start_time, end_time]`, gated by a cliff.
+///
+/// Returns `0` while `now < cliff_time`. From the cliff onward it returns
+/// `total * (min(now, end_time) - start_time) / (end_time - start_time)`.
+/// Elapsed time is measured from `start_time`, not from the cliff: the cliff
+/// only gates accrual and does not restart the schedule. At or after
+/// `end_time` the result is exactly `total`. Division floors, so the result
+/// never exceeds `total` and no dust is created.
+///
+/// Errors: `InvalidAmount` if `total < 0`; `InvalidTimeRange` if
+/// `end_time <= start_time` or `cliff_time > end_time`; `ArithmeticOverflow`
+/// if `total * elapsed` does not fit in `u128`, or if `now < start_time`
+/// while `now >= cliff_time` (cliff set before start).
+///
+/// Pure function: it reads no ledger or storage state, so callers pass `now`.
 #[allow(dead_code)]
 pub fn cliff_adjusted_linear_accrual(
     total: i128,
@@ -674,6 +689,17 @@ pub fn cliff_adjusted_linear_accrual(
     i128::try_from(vested).map_err(|_| Error::ArithmeticOverflow)
 }
 
+/// Splits `amount` into a protocol fee and the net amount.
+///
+/// `fee = floor(amount * fee_bps / 10_000)` and `net = amount - fee`, so
+/// `fee + net == amount` holds exactly: rounding dust stays with `net` and is
+/// never created or lost. `fee_bps` is in basis points (10_000 = 100%).
+///
+/// Errors: `InvalidAmount` if `amount < 0` or `fee_bps > 10_000`;
+/// `ArithmeticOverflow` if `amount * fee_bps` does not fit in `i128`.
+///
+/// Pure function. It does not change any fee the stream contract takes;
+/// the stream contract currently takes no protocol fee.
 #[allow(dead_code)]
 pub fn pro_rata_fee_split(amount: i128, fee_bps: u32) -> Result<(i128, i128), Error> {
     if amount < 0 || fee_bps > 10_000 {
@@ -687,6 +713,15 @@ pub fn pro_rata_fee_split(amount: i128, fee_bps: u32) -> Result<(i128, i128), Er
     Ok((fee, net))
 }
 
+/// Sums paused time over `(paused_at, resumed_at)` intervals.
+///
+/// Each interval contributes `resumed_at - paused_at` using `saturating_sub`,
+/// so a clock that went backwards (`resumed_at < paused_at`) contributes `0`
+/// for that interval instead of underflowing. The total itself uses
+/// `saturating_add` and never exceeds `u64::MAX`.
+///
+/// Pure function. `resume()` in `lib.rs` already uses `checked_sub` for the
+/// same subtraction and does not call this helper.
 #[allow(dead_code)]
 pub fn cumulative_paused_duration(intervals: &[(u64, u64)]) -> u64 {
     intervals
