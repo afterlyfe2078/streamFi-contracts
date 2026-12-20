@@ -843,6 +843,50 @@ fn repeated_top_ups_leave_accrued_balance_unchanged() {
     );
 }
 
+// ── Remaining balance (#1039) ─────────────────────────────────────────────────
+
+#[test]
+fn remaining_balance_is_deposit_minus_streamed() {
+    let s = Setup::new(100, 3600, false);
+    assert_eq!(s.client.remaining_balance(), 360_000);
+
+    s.advance_secs(100);
+    assert_eq!(s.client.remaining_balance(), 360_000 - 10_000);
+
+    // A withdrawal lowers the balance and the owed amount equally, so the
+    // unstreamed remainder does not move.
+    assert_eq!(s.client.withdraw(&4_000), 4_000);
+    assert_eq!(s.client.remaining_balance(), 350_000);
+}
+
+#[test]
+fn remaining_balance_grows_with_top_up() {
+    let s = Setup::new(100, 3600, false);
+    let token_admin = token::StellarAssetClient::new(&s.env, &s.token.address);
+    token_admin.mint(&s.sender, &50_000);
+    s.client.top_up(&s.sender, &50_000);
+    assert_eq!(s.client.remaining_balance(), 410_000);
+}
+
+#[test]
+fn remaining_balance_is_zero_at_end_and_after_cancel() {
+    let s = Setup::new(100, 3600, false);
+    s.advance_secs(3600);
+    assert_eq!(s.client.remaining_balance(), 0);
+
+    let c = Setup::new(100, 3600, false);
+    c.client.cancel(&c.sender);
+    assert_eq!(c.client.remaining_balance(), 0);
+}
+
+#[test]
+fn remaining_balance_is_zero_after_clawback() {
+    let s = Setup::new(100, 3600, true);
+    s.advance_secs(1800);
+    s.client.clawback(&s.sender);
+    assert_eq!(s.client.remaining_balance(), 0);
+}
+
 // ── Empty-stream guard ───────────────────────────────────────────────────────
 
 /// Deploy a bare DripStream (bypassing the factory — allowed per ADR-001,

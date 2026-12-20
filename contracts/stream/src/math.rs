@@ -211,6 +211,24 @@ pub fn withdrawable(env: &Env, info: &StreamInfo) -> Result<i128, Error> {
     Ok(available.max(0))
 }
 
+/// Tokens the stream still holds that have not streamed yet at the current
+/// ledger time (#1039).
+///
+/// `held` is the contract's token balance. The accrued but not yet withdrawn
+/// amount is owed to the recipient, so it is subtracted from `held`, and the
+/// result is floored at zero. A withdrawal lowers `held` and `owed` by the same
+/// amount, so it leaves the result unchanged.
+pub fn remaining_unstreamed(env: &Env, info: &StreamInfo, held: i128) -> Result<i128, Error> {
+    let streamed = streamed_amount(env, info)?;
+    let owed = streamed
+        .checked_sub(info.withdrawn)
+        .ok_or(Error::ArithmeticOverflow)?
+        .max(0);
+    held.checked_sub(owed)
+        .map(|remaining| remaining.max(0))
+        .ok_or(Error::ArithmeticOverflow)
+}
+
 /// Calculates stepped vesting amount for monthly or other periodic milestone unlocks (Issue #940).
 ///
 /// Tokens unlock in discrete steps at regular intervals rather than continuously.
