@@ -212,6 +212,10 @@ pub enum DataKey {
     Proposal(u64),
     /// Proposal counter for generating proposal IDs.
     ProposalCounter,
+    /// Number of proposals an author has open (Pending or Active) (#1169).
+    ActiveProposals(soroban_sdk::Address),
+    /// Set once a proposal's slot has been returned, so it is returned exactly once (#1169).
+    SlotReleased(u64),
     /// Minimum quorum threshold in basis points (e.g. 2000 = 20%).
     MinQuorumBps,
     /// Governance token address used to escrow proposal stake.
@@ -250,6 +254,8 @@ pub enum DataKey {
     ProposalAbstainVotes(u64),
     /// Timelock delay in seconds between proposal creation and execution (Issue #967).
     TimelockDelaySecs,
+    /// Per-author cap on open proposals (#1169).
+    MaxActiveProposalsPerUser,
     /// Veto record for proposal `u64` (Issue #909).
     ProposalVetoRecord(u64),
     /// Token supply at proposal snapshot for dynamic quorum calculations (Issue #910).
@@ -510,3 +516,34 @@ pub fn get_token_supply_snapshot(env: &Env, proposal_id: u64) -> Option<u64> {
         .instance()
         .get(&DataKey::ProposalTokenSupplySnapshot(proposal_id))
 }
+
+/// Open (Pending or Active) proposals held by `author` (#1169).
+pub fn active_proposals(env: &Env, author: &Address) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::ActiveProposals(author.clone()))
+        .unwrap_or(0)
+}
+
+/// Counts a newly created proposal against its author's limit (#1169).
+pub fn claim_proposal_slot(env: &Env, author: &Address) {
+    let n = active_proposals(env, author);
+    env.storage()
+        .instance()
+        .set(&DataKey::ActiveProposals(author.clone()), &(n + 1));
+}
+
+/// Returns a proposal's slot once it reaches a terminal state or expires (#1169).
+/// Idempotent: a second call for the same proposal does nothing.
+pub fn release_proposal_slot(env: &Env, proposal_id: u64, author: &Address) {
+    let released = DataKey::SlotReleased(proposal_id);
+    if env.storage().instance().has(&released) {
+        return;
+    }
+    env.storage().instance().set(&released, &true);
+    let n = active_proposals(env, author);
+    env.storage()
+        .instance()
+        .set(&DataKey::ActiveProposals(author.clone()), &n.saturating_sub(1));
+}
+

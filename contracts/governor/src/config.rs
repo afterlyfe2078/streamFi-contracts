@@ -51,6 +51,8 @@ pub struct GovernorConfig {
     /// Seconds that must elapse between proposal creation and execution (Issue #967).
     /// Governance-configurable via `set_timelock_delay`.
     pub timelock_delay_secs: u64,
+    /// Maximum Pending or Active proposals one author may hold at a time (#1169).
+    pub max_active_proposals_per_user: u32,
 }
 
 /// Load the governor configuration from instance storage.
@@ -82,6 +84,9 @@ pub fn load(env: &Env) -> Result<GovernorConfig, Error> {
             .get(&DataKey::VotingPeriodLedgers)
             .unwrap_or(MIN_VOTING_PERIOD_LEDGERS),
         proposal_stake_token: s.get(&DataKey::ProposalStakeToken),
+        max_active_proposals_per_user: s
+            .get(&DataKey::MaxActiveProposalsPerUser)
+            .unwrap_or(DEFAULT_MAX_ACTIVE_PROPOSALS_PER_USER),
         min_proposal_stake: s.get(&DataKey::MinProposalStake).unwrap_or(0),
         timelock_delay_secs: s
             .get(&DataKey::TimelockDelaySecs)
@@ -160,6 +165,20 @@ pub fn get_voting_period(env: &Env) -> u32 {
 /// Validate and store the timelock delay in seconds (Issue #967, #1085).
 ///
 /// Authority is checked by the caller; this validates bounds and writes the value.
+/// Default cap on open proposals per author (#1169).
+pub const DEFAULT_MAX_ACTIVE_PROPOSALS_PER_USER: u32 = 5;
+
+/// Validate and store the per-author open-proposal cap (#1169).
+pub fn set_max_active_proposals(env: &Env, max: u32) -> Result<(), Error> {
+    if max == 0 {
+        return Err(Error::InvalidParam);
+    }
+    env.storage()
+        .instance()
+        .set(&DataKey::MaxActiveProposalsPerUser, &max);
+    Ok(())
+}
+
 pub fn set_timelock_delay(env: &Env, timelock_delay_secs: u64) -> Result<(), Error> {
     validate_timelock_delay(timelock_delay_secs)?;
     env.storage()
