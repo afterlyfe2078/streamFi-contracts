@@ -729,6 +729,12 @@ impl DripStream {
 
         let info = state::load(env);
         state::assert_not_cancelled(&info)?;
+        // A stream whose deposit has been fully withdrawn has nothing left to
+        // split between recipient and sender; reject rather than emit an empty
+        // cancellation record (#1164).
+        if info.is_depleted() {
+            return Err(Error::StreamAlreadyCompleted);
+        }
 
         let cfg_opt: Option<StreamConfig> = env.storage().instance().get(&DataKey::StreamConfig);
         if let Some(cfg) = cfg_opt {
