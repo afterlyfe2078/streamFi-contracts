@@ -817,6 +817,32 @@ fn withdraw_rejects_zero_and_negative_amount() {
     assert_eq!(s.client.try_withdraw(&-1), Err(Ok(Error::InvalidAmount)));
 }
 
+// ── Top-up accounting (#1165) ─────────────────────────────────────────────────
+
+#[test]
+fn repeated_top_ups_leave_accrued_balance_unchanged() {
+    let s = Setup::new(100, 3600, false);
+    let token_admin = token::StellarAssetClient::new(&s.env, &s.token.address);
+    token_admin.mint(&s.sender, &100_000);
+
+    s.advance_secs(100);
+    let streamed_before = s.client.streamed_total();
+    let withdrawable_before = s.client.withdrawable();
+
+    // A 1-unit top-up at the boundary, then larger follow-up top-ups.
+    s.client.top_up(&s.sender, &1);
+    s.client.top_up(&s.sender, &50_000);
+    s.client.top_up(&s.sender, &49_999);
+
+    assert_eq!(s.client.streamed_total(), streamed_before);
+    assert_eq!(s.client.withdrawable(), withdrawable_before);
+    assert_eq!(s.client.cumulative_deposited(), 360_000 + 100_000);
+    assert_eq!(
+        s.client.try_top_up(&s.sender, &0),
+        Err(Ok(Error::InvalidAmount))
+    );
+}
+
 // ── Empty-stream guard ───────────────────────────────────────────────────────
 
 /// Deploy a bare DripStream (bypassing the factory — allowed per ADR-001,
