@@ -739,15 +739,30 @@ mod helper_tests {
 
     #[test]
     fn cliff_accrual_is_zero_before_cliff() {
-        assert_eq!(cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 149), Ok(0));
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 149),
+            Ok(0)
+        );
     }
 
     #[test]
     fn cliff_accrual_is_linear_from_cliff() {
-        assert_eq!(cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 150), Ok(500));
-        assert_eq!(cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 175), Ok(750));
-        assert_eq!(cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 200), Ok(1_000));
-        assert_eq!(cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 300), Ok(1_000));
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 150),
+            Ok(500)
+        );
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 175),
+            Ok(750)
+        );
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 200),
+            Ok(1_000)
+        );
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 300),
+            Ok(1_000)
+        );
     }
 
     #[test]
@@ -790,9 +805,15 @@ mod helper_edge_tests {
             Err(Error::InvalidTimeRange)
         );
         // before start, and before cliff, nothing has accrued
-        assert_eq!(cliff_adjusted_linear_accrual(1_000, 100, 100, 200, 50), Ok(0));
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 100, 200, 50),
+            Ok(0)
+        );
         // cliff equal to end: fully vested at end
-        assert_eq!(cliff_adjusted_linear_accrual(1_000, 100, 200, 200, 200), Ok(1_000));
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 200, 200, 200),
+            Ok(1_000)
+        );
         // now far past end clamps to total
         assert_eq!(
             cliff_adjusted_linear_accrual(1_000, 100, 150, 200, u64::MAX),
@@ -845,7 +866,10 @@ mod helper_edge_tests {
     fn cumulative_paused_duration_edge_cases() {
         assert_eq!(cumulative_paused_duration(&[]), 0);
         assert_eq!(cumulative_paused_duration(&[(5, 5)]), 0);
-        assert_eq!(cumulative_paused_duration(&[(10, 20), (30, 45), (100, 100)]), 25);
+        assert_eq!(
+            cumulative_paused_duration(&[(10, 20), (30, 45), (100, 100)]),
+            25
+        );
         // a backwards interval contributes 0, forward ones still count
         assert_eq!(cumulative_paused_duration(&[(50, 40), (10, 20)]), 10);
     }
