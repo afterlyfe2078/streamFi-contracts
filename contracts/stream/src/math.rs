@@ -702,3 +702,245 @@ mod mul_div_tests {
         assert_eq!(mul_div(&env, i128::MAX, 0, 1).unwrap(), 0);
     }
 }
+
+/// Linear accrual over `[start_time, end_time]`, gated by a cliff.
+///
+/// Returns `0` while `now < cliff_time`. From the cliff onward it returns
+/// `total * (min(now, end_time) - start_time) / (end_time - start_time)`.
+/// Elapsed time is measured from `start_time`, not from the cliff: the cliff
+/// only gates accrual and does not restart the schedule. At or after
+/// `end_time` the result is exactly `total`. Division floors, so the result
+/// never exceeds `total` and no dust is created.
+///
+/// Errors: `InvalidAmount` if `total < 0`; `InvalidTimeRange` if
+/// `end_time <= start_time` or `cliff_time > end_time`; `ArithmeticOverflow`
+/// if `total * elapsed` does not fit in `u128`, or if `now < start_time`
+/// while `now >= cliff_time` (cliff set before start).
+///
+/// Pure function: it reads no ledger or storage state, so callers pass `now`.
+#[allow(dead_code)]
+pub fn cliff_adjusted_linear_accrual(
+    total: i128,
+    start_time: u64,
+    cliff_time: u64,
+    end_time: u64,
+    now: u64,
+) -> Result<i128, Error> {
+    if total < 0 {
+        return Err(Error::InvalidAmount);
+    }
+    if end_time <= start_time || cliff_time > end_time {
+        return Err(Error::InvalidTimeRange);
+    }
+    if now < cliff_time {
+        return Ok(0);
+    }
+    if now >= end_time {
+        return Ok(total);
+    }
+    let elapsed = now
+        .checked_sub(start_time)
+        .ok_or(Error::ArithmeticOverflow)?;
+    let duration = end_time
+        .checked_sub(start_time)
+        .ok_or(Error::InvalidTimeRange)?;
+    let product = (total as u128)
+        .checked_mul(elapsed as u128)
+        .ok_or(Error::ArithmeticOverflow)?;
+    let vested = product / duration as u128;
+    i128::try_from(vested).map_err(|_| Error::ArithmeticOverflow)
+}
+
+/// Splits `amount` into a protocol fee and the net amount.
+///
+/// `fee = floor(amount * fee_bps / 10_000)` and `net = amount - fee`, so
+/// `fee + net == amount` holds exactly: rounding dust stays with `net` and is
+/// never created or lost. `fee_bps` is in basis points (10_000 = 100%).
+///
+/// Errors: `InvalidAmount` if `amount < 0` or `fee_bps > 10_000`;
+/// `ArithmeticOverflow` if `amount * fee_bps` does not fit in `i128`.
+///
+/// Pure function. It does not change any fee the stream contract takes;
+/// the stream contract currently takes no protocol fee.
+#[allow(dead_code)]
+pub fn pro_rata_fee_split(amount: i128, fee_bps: u32) -> Result<(i128, i128), Error> {
+    if amount < 0 || fee_bps > 10_000 {
+        return Err(Error::InvalidAmount);
+    }
+    let scaled = amount
+        .checked_mul(fee_bps as i128)
+        .ok_or(Error::ArithmeticOverflow)?;
+    let fee = scaled / 10_000;
+    let net = amount.checked_sub(fee).ok_or(Error::ArithmeticOverflow)?;
+    Ok((fee, net))
+}
+
+/// Sums paused time over `(paused_at, resumed_at)` intervals.
+///
+/// Each interval contributes `resumed_at - paused_at` using `saturating_sub`,
+/// so a clock that went backwards (`resumed_at < paused_at`) contributes `0`
+/// for that interval instead of underflowing. The total itself uses
+/// `saturating_add` and never exceeds `u64::MAX`.
+///
+/// Pure function. `resume()` in `lib.rs` already uses `checked_sub` for the
+/// same subtraction and does not call this helper.
+#[allow(dead_code)]
+pub fn cumulative_paused_duration(intervals: &[(u64, u64)]) -> u64 {
+    intervals
+        .iter()
+        .fold(0u64, |total, &(paused_at, resumed_at)| {
+            total.saturating_add(resumed_at.saturating_sub(paused_at))
+        })
+}
+
+#[cfg(test)]
+mod helper_tests {
+    // Commit 1 (test-first): these reference helpers that commit 2 adds.
+    // They do not compile on main until the helpers exist.
+    use super::*;
+
+    #[test]
+    fn cliff_accrual_is_zero_before_cliff() {
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 149),
+            Ok(0)
+        );
+    }
+
+    #[test]
+    fn cliff_accrual_is_linear_from_cliff() {
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 150),
+            Ok(500)
+        );
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 175),
+            Ok(750)
+        );
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 200),
+            Ok(1_000)
+        );
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 150, 200, 300),
+            Ok(1_000)
+        );
+    }
+
+    #[test]
+    fn pro_rata_fee_split_basic() {
+        assert_eq!(pro_rata_fee_split(1_000, 250), Ok((25, 975)));
+    }
+
+    #[test]
+    fn cumulative_paused_duration_sums_intervals() {
+        assert_eq!(cumulative_paused_duration(&[(10, 20), (30, 45)]), 25);
+    }
+
+    #[test]
+    fn cumulative_paused_duration_clock_skew_is_zero() {
+        assert_eq!(cumulative_paused_duration(&[(50, 40)]), 0);
+    }
+}
+
+#[cfg(test)]
+mod helper_edge_tests {
+    use super::*;
+
+    #[test]
+    fn cliff_accrual_edge_cases() {
+        // zero total vests nothing
+        assert_eq!(cliff_adjusted_linear_accrual(0, 100, 150, 200, 175), Ok(0));
+        // negative total is rejected
+        assert_eq!(
+            cliff_adjusted_linear_accrual(-1, 100, 150, 200, 175),
+            Err(Error::InvalidAmount)
+        );
+        // end must be after start
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 200, 150, 100, 150),
+            Err(Error::InvalidTimeRange)
+        );
+        // cliff must not be after end
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 250, 200, 150),
+            Err(Error::InvalidTimeRange)
+        );
+        // before start, and before cliff, nothing has accrued
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 100, 200, 50),
+            Ok(0)
+        );
+        // cliff equal to end: fully vested at end
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 200, 200, 200),
+            Ok(1_000)
+        );
+        // now far past end clamps to total
+        assert_eq!(
+            cliff_adjusted_linear_accrual(1_000, 100, 150, 200, u64::MAX),
+            Ok(1_000)
+        );
+        // rounding floors: 10 * 1 / 3 = 3
+        assert_eq!(cliff_adjusted_linear_accrual(10, 0, 0, 3, 1), Ok(3));
+    }
+
+    #[test]
+    fn cliff_accrual_max_values() {
+        // at end with i128::MAX total returns exactly i128::MAX
+        assert_eq!(
+            cliff_adjusted_linear_accrual(i128::MAX, 0, 0, 2, 2),
+            Ok(i128::MAX)
+        );
+        // mid-schedule with i128::MAX total overflows the u128 product
+        assert_eq!(
+            cliff_adjusted_linear_accrual(i128::MAX, 0, 0, u64::MAX, u64::MAX / 2),
+            Err(Error::ArithmeticOverflow)
+        );
+    }
+
+    #[test]
+    fn pro_rata_fee_split_edge_cases() {
+        assert_eq!(pro_rata_fee_split(0, 250), Ok((0, 0)));
+        assert_eq!(pro_rata_fee_split(1_000, 0), Ok((0, 1_000)));
+        assert_eq!(pro_rata_fee_split(1_000, 10_000), Ok((1_000, 0)));
+        assert_eq!(pro_rata_fee_split(1_000, 10_001), Err(Error::InvalidAmount));
+        assert_eq!(pro_rata_fee_split(-1, 100), Err(Error::InvalidAmount));
+        // rounding: 999 * 1 bps = 0.0999 -> fee 0, no dust created
+        assert_eq!(pro_rata_fee_split(999, 1), Ok((0, 999)));
+        // rounding: 1_000_003 * 333 / 10_000 = 33_300.0999 -> fee 33_300
+        assert_eq!(pro_rata_fee_split(1_000_003, 333), Ok((33_300, 966_703)));
+    }
+
+    #[test]
+    fn pro_rata_fee_split_max_values() {
+        let (fee, net) = pro_rata_fee_split(i128::MAX, 1).unwrap();
+        assert_eq!(fee.checked_add(net), Some(i128::MAX));
+        let q = i128::MAX / 10_000;
+        assert_eq!(pro_rata_fee_split(q, 10_000), Ok((q, 0)));
+        assert_eq!(
+            pro_rata_fee_split(i128::MAX, 2),
+            Err(Error::ArithmeticOverflow)
+        );
+    }
+
+    #[test]
+    fn cumulative_paused_duration_edge_cases() {
+        assert_eq!(cumulative_paused_duration(&[]), 0);
+        assert_eq!(cumulative_paused_duration(&[(5, 5)]), 0);
+        assert_eq!(
+            cumulative_paused_duration(&[(10, 20), (30, 45), (100, 100)]),
+            25
+        );
+        // a backwards interval contributes 0, forward ones still count
+        assert_eq!(cumulative_paused_duration(&[(50, 40), (10, 20)]), 10);
+    }
+
+    #[test]
+    fn cumulative_paused_duration_saturates_at_max() {
+        assert_eq!(
+            cumulative_paused_duration(&[(0, u64::MAX), (0, u64::MAX)]),
+            u64::MAX
+        );
+    }
+}
