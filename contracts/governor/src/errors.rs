@@ -55,4 +55,6 @@ pub enum Error {
     VotingNotStarted = 25,
     /// The proposal's snapshot ledger is zero or lies in the future (#1157).
     InvalidSnapshotLedger = 26,
+    /// Governance proposal timelock has not yet matured before execution (#972).
+    ProposalTimelockNotMatured = 27,
 }

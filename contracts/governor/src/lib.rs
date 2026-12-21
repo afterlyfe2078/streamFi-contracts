@@ -1251,8 +1251,9 @@ impl DripGovernor {
         let proposal: storage::Proposal =
             storage::load_proposal(&env, proposal_id).ok_or(Error::ProposalNotFound)?;
 
-        if proposal.status != storage::ProposalStatus::Pending
-            && proposal.status != storage::ProposalStatus::Active
+        if storage::is_proposal_executed(&env, proposal_id)
+            || (proposal.status != storage::ProposalStatus::Pending
+                && proposal.status != storage::ProposalStatus::Active)
         {
             return Err(Error::ProposalNotPending);
         }
@@ -1280,6 +1281,7 @@ impl DripGovernor {
             _ => return Err(Error::ProposalNotPending),
         }
 
+        storage::mark_proposal_executed(&env, proposal_id);
         storage::set_proposal_status(&env, proposal_id, storage::ProposalStatus::Executed);
         storage::release_proposal_slot(&env, proposal_id, &proposal.author);
         for action in proposal.actions.iter() {
@@ -1424,8 +1426,9 @@ impl DripGovernor {
         let proposal: storage::Proposal =
             storage::load_proposal(&env, proposal_id).ok_or(Error::ProposalNotFound)?;
 
-        if proposal.status != storage::ProposalStatus::Pending
-            && proposal.status != storage::ProposalStatus::Active
+        if storage::is_proposal_executed(&env, proposal_id)
+            || (proposal.status != storage::ProposalStatus::Pending
+                && proposal.status != storage::ProposalStatus::Active)
         {
             return Err(Error::ProposalNotPending);
         }

@@ -52,6 +52,17 @@ use soroban_sdk::{
 
 // ── Events ─────────────────────────────────────────────────────────────────
 
+/// Emitted when a role is granted to an account (#974).
+#[soroban_sdk::contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoleGrantedEvent {
+    pub account: Address,
+    pub role: String,
+    pub granted_by: Option<Address>,
+    pub granted_at: u64,
+    pub expires_at: Option<u64>,
+}
+
 /// Emitted when a role is revoked from an account.
 #[soroban_sdk::contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -234,6 +245,47 @@ where
         account,
         None,
     )
+}
+
+/// Grants the role identified by `role_key` and emits a `RoleGrantedEvent` when newly granted (#974).
+#[allow(clippy::too_many_arguments)]
+pub fn grant_with_event<RK, AK, MK>(
+    env: &Env,
+    role_key: &RK,
+    admin_count_key: &AK,
+    members_key: &MK,
+    is_admin: bool,
+    account: &Address,
+    granted_by: Option<&Address>,
+    role_name: &str,
+    expires_at: Option<u64>,
+) -> bool
+where
+    RK: StorageKey,
+    AK: StorageKey,
+    MK: StorageKey,
+{
+    let newly_granted = grant_with_expiration(
+        env,
+        role_key,
+        admin_count_key,
+        members_key,
+        is_admin,
+        account,
+        expires_at,
+    );
+    if newly_granted {
+        let event = RoleGrantedEvent {
+            account: account.clone(),
+            role: String::from_str(env, role_name),
+            granted_by: granted_by.cloned(),
+            granted_at: env.ledger().timestamp(),
+            expires_at,
+        };
+        env.events()
+            .publish(("rbac", symbol_short!("granted")), event);
+    }
+    newly_granted
 }
 
 /// Revokes the role identified by `role_key` from an account with event logging.
@@ -1538,6 +1590,43 @@ mod tests {
                 &members_key(&TestRole::Admin),
             )
             .is_ok());
+        });
+    }
+
+    #[test]
+    fn grant_and_revoke_with_event_emit_and_update_state() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let admin = Address::generate(&env);
+        let operator = Address::generate(&env);
+
+        in_contract(&env, || {
+            let granted = grant_with_event(
+                &env,
+                &role_key(TestRole::Operator, &operator),
+                &TestKey::AdminCount,
+                &members_key(&TestRole::Operator),
+                false,
+                &operator,
+                Some(&admin),
+                "Operator",
+                None,
+            );
+            assert!(granted);
+            assert!(has_role(&env, &role_key(TestRole::Operator, &operator)));
+
+            let revoked = revoke_with_event(
+                &env,
+                &role_key(TestRole::Operator, &operator),
+                &TestKey::AdminCount,
+                &members_key(&TestRole::Operator),
+                false,
+                &operator,
+                Some(&admin),
+                "Operator",
+            );
+            assert_eq!(revoked, Ok(true));
+            assert!(!has_role(&env, &role_key(TestRole::Operator, &operator)));
         });
     }
 }
