@@ -1460,6 +1460,11 @@ impl DripFactory {
             .get(&DataKey::GovernorAddress)
             .ok_or(Error::NotInitialized)?;
         governor.require_auth();
+        // Reject the all-zero address as a fee collector (#1162). Reuses
+        // InvalidFactoryConfiguration (35) rather than adding a new error code.
+        if is_zero_address(&env, &proposed_collector) {
+            return Err(Error::InvalidFactoryConfiguration);
+        }
         ttl::bump_instance(&env);
         governance::propose_fee_collector_update(&env, &proposed_collector)
     }
