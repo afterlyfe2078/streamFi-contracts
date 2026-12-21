@@ -96,4 +96,8 @@ pub enum Error {
     NoPendingWasmUpgrade = 314,
     /// A stream WASM upgrade is already pending (#1010).
     WasmUpgradeAlreadyPending = 315,
+    /// The requested WASM hash is already present in the version history.
+    WasmHashAlreadyRegistered = 316,
+    /// Per-token stream limits are invalid (e.g. min duration exceeds max).
+    InvalidLimits = 317,
 }
