@@ -314,10 +314,39 @@ pub fn set_proposal_stake_config(env: &Env, caller: &Address, token: &Address, m
 /// Emitted when a proposal is queued for execution after passing quorum and vote threshold.
 /// Records the proposal ID and the execution window deadline (timestamp when execution becomes valid).
 #[allow(dead_code)]
-pub fn proposal_execution_queued(env: &Env, proposal_id: u64, execution_time: u64) {
+pub fn proposal_execution_queued(
+    env: &Env,
+    actor: &Address,
+    proposal_id: u64,
+    execution_time: u64,
+) {
     env.events().publish(
-        (Symbol::new(env, "exec_queue"), proposal_id),
+        (Symbol::new(env, "exec_queue"), proposal_id, actor.clone()),
         execution_time,
+    );
+}
+
+/// Emitted when a proposal is created (#1159).
+/// Payload carries the proposal ID, proposer, snapshot ledger, deadline and execution window.
+pub fn proposal_created(
+    env: &Env,
+    proposer: &Address,
+    proposal_id: u64,
+    snapshot_ledger: u32,
+    expires_at: u64,
+    execution_window_secs: u64,
+) {
+    env.events().publish(
+        (Symbol::new(env, "proposal_created"), proposal_id, proposer.clone()),
+        (snapshot_ledger, expires_at, execution_window_secs),
+    );
+}
+
+/// Emitted when the proposal author or a guardian cancels a proposal (#1159).
+pub fn proposal_cancelled(env: &Env, actor: &Address, proposal_id: u64) {
+    env.events().publish(
+        (Symbol::new(env, "proposal_cancelled"), proposal_id, actor.clone()),
+        (),
     );
 }
 

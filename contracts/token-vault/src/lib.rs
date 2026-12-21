@@ -1333,6 +1333,7 @@ impl TokenVault {
             tk.transfer(&env.current_contract_address(), &recipient, &sweepable);
             record_vault_balance(&env, &token, actual - sweepable);
             bump_instance(&env);
+            ttl::bump_token_reserve(&env, &token);
             Ok(sweepable)
         })
     }
@@ -1635,6 +1636,7 @@ impl TokenVault {
             tk.transfer(&vault, &strategy_vault, &amount);
             set_strategy_swept(&env, &token, &strategy_vault, total);
             bump_instance(&env);
+            ttl::bump_token_reserve(&env, &token);
             events::swept_to_strategy(&env, &caller, &token, &strategy_vault, amount);
             Ok(total)
         })

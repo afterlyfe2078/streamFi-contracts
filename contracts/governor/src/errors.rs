@@ -51,4 +51,8 @@ pub enum Error {
     TimelockNotElapsed = 23,
     /// The author already has the maximum number of open proposals (#1169).
     TooManyActiveProposals = 24,
+    /// Voting has not opened for this proposal yet (#1157).
+    VotingNotStarted = 25,
+    /// The proposal's snapshot ledger is zero or lies in the future (#1157).
+    InvalidSnapshotLedger = 26,
 }

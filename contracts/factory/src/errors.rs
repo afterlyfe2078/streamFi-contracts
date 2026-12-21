@@ -92,4 +92,8 @@ pub enum Error {
     FactoryPaused = 311,
     /// Token is not allowlisted while token allowlist mode is enabled.
     TokenNotAllowed = 312,
+    /// No stream WASM upgrade is pending (#1010).
+    NoPendingWasmUpgrade = 314,
+    /// A stream WASM upgrade is already pending (#1010).
+    WasmUpgradeAlreadyPending = 315,
 }

@@ -147,8 +147,17 @@ fn cast_ballot(
         return Err(Error::ProposalNotPending);
     }
 
+    if env.ledger().timestamp() < proposal.created_at {
+        return Err(Error::VotingNotStarted);
+    }
+
     if timelock::has_expired(env.ledger().timestamp(), proposal.expires_at) {
         return Err(Error::ProposalExpired);
+    }
+
+    // The snapshot must be anchored at a ledger that already exists (#1157).
+    if proposal.snapshot_ledger == 0 || proposal.snapshot_ledger > env.ledger().sequence() {
+        return Err(Error::InvalidSnapshotLedger);
     }
 
     let weight = match storage::get_checkpoint_weight(&env, &voter, proposal.snapshot_ledger) {
@@ -1117,6 +1126,22 @@ impl DripGovernor {
         storage::save_vote_tally_snapshot(&env, &snapshot);
         storage::save_token_supply_snapshot(&env, proposal_id, total_supply);
 
+        events::proposal_created(
+            &env,
+            &caller,
+            proposal_id,
+            snapshot_ledger,
+            expires_at,
+            execution_window_secs,
+        );
+        // The timelock starts at creation, so the queue event carries the earliest execution time.
+        events::proposal_execution_queued(
+            &env,
+            &caller,
+            proposal_id,
+            expires_at.saturating_sub(execution_window_secs),
+        );
+
         Ok(proposal_id)
     }
 
@@ -1306,6 +1331,7 @@ impl DripGovernor {
         storage::archive_vote_record(&env, proposal_id, &proposal);
         storage::set_proposal_status(&env, proposal_id, storage::ProposalStatus::Cancelled);
         storage::release_proposal_slot(&env, proposal_id, &proposal.author);
+        events::proposal_cancelled(&env, &caller, proposal_id);
 
         Ok(())
     }

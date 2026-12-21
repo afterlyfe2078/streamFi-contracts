@@ -366,6 +366,8 @@ pub enum DataKey {
     PendingFeeCollectorUpdate,
     /// **Instance storage.** Active protocol fee collector address set via timelocked execution (Issue #905).
     FeeCollectorAddress,
+    /// **Instance storage.** Pending stream WASM hash change under timelock (#1010).
+    PendingWasmUpgrade,
 
     /// **Persistent storage.** Ledger sequence at which stream `id` was deployed (#956).
     /// Key: `DataKey::StreamLedger(u64)` — the stream's unique ID
