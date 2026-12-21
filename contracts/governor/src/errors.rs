@@ -49,4 +49,6 @@ pub enum Error {
     QuorumNotReached = 22,
     /// Timelock delay has not yet elapsed for proposal execution.
     TimelockNotElapsed = 23,
+    /// The author already has the maximum number of open proposals (#1169).
+    TooManyActiveProposals = 24,
 }

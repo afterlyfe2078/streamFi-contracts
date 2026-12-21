@@ -33,6 +33,11 @@ pub use config::GovernorConfig;
 pub use errors::Error;
 pub use role::{Role, RoleMembersPage};
 use storage::DataKey;
+
+/// Longest action function name accepted in a proposal (#1169).
+const MAX_ACTION_FUNCTION_LEN: u32 = 64;
+/// Largest XDR params payload accepted per action (#1169).
+const MAX_ACTION_PARAMS_LEN: u32 = 4096;
 pub use storage::{
     Action, BalanceCheckpoint, Proposal, ProposalStatus, ProposalVeto, VoteRecord,
     VoteTallySnapshot,
@@ -870,6 +875,31 @@ impl DripGovernor {
     /// Sets the timelock delay (seconds) between proposal creation and execution (Issue #967).
     ///
     /// Only an `Admin` may call this.
+    /// Set the per-author cap on Pending or Active proposals (#1169). Admin only.
+    pub fn set_max_active_proposals(env: Env, caller: Address, max: u32) -> Result<(), Error> {
+        assert_not_paused(&env)?;
+        role::require_role_or_admin(&env, &caller, Role::Admin)?;
+        config::set_max_active_proposals(&env, max)
+    }
+
+    /// Return the slot of a proposal that expired without executing (#1169).
+    /// Anyone may call it. Fails if the proposal is still within its window.
+    pub fn release_expired_proposal(env: Env, proposal_id: u64) -> Result<(), Error> {
+        ttl::bump(&env);
+        let proposal: storage::Proposal =
+            storage::load_proposal(&env, proposal_id).ok_or(Error::ProposalNotFound)?;
+        if proposal.status != storage::ProposalStatus::Pending
+            && proposal.status != storage::ProposalStatus::Active
+        {
+            return Err(Error::ProposalNotPending);
+        }
+        if env.ledger().timestamp() <= proposal.expires_at {
+            return Err(Error::InvalidParam);
+        }
+        storage::release_proposal_slot(&env, proposal_id, &proposal.author);
+        Ok(())
+    }
+
     pub fn set_timelock_delay(env: Env, caller: Address, seconds: u64) -> Result<(), Error> {
         assert_not_paused(&env)?;
         role::require_role_or_admin(&env, &caller, Role::Admin)?;
@@ -996,6 +1026,17 @@ impl DripGovernor {
             return Err(Error::InvalidParam);
         }
         let stake_config = config::load(&env)?;
+        if storage::active_proposals(&env, &caller) >= stake_config.max_active_proposals_per_user {
+            return Err(Error::TooManyActiveProposals);
+        }
+        for action in actions.iter() {
+            if action.function.len() == 0 || action.function.len() > MAX_ACTION_FUNCTION_LEN {
+                return Err(Error::InvalidParam);
+            }
+            if action.params.len() > MAX_ACTION_PARAMS_LEN {
+                return Err(Error::InvalidParam);
+            }
+        }
         let delay = stake_config
             .timelock_delay_secs
             .max(Self::MIN_EXECUTION_DELAY);
@@ -1050,6 +1091,7 @@ impl DripGovernor {
         env.storage()
             .instance()
             .set(&DataKey::Proposal(proposal_id), &proposal);
+        storage::claim_proposal_slot(&env, &caller);
         env.storage()
             .instance()
             .set(&DataKey::ProposalAbstainVotes(proposal_id), &0_u64);
@@ -1206,6 +1248,7 @@ impl DripGovernor {
         }
 
         storage::set_proposal_status(&env, proposal_id, storage::ProposalStatus::Executed);
+        storage::release_proposal_slot(&env, proposal_id, &proposal.author);
         for action in proposal.actions.iter() {
             execute_action(&env, &action)?;
         }
@@ -1247,6 +1290,7 @@ impl DripGovernor {
 
         storage::archive_vote_record(&env, proposal_id, &proposal);
         storage::set_proposal_status(&env, proposal_id, storage::ProposalStatus::Cancelled);
+        storage::release_proposal_slot(&env, proposal_id, &proposal.author);
 
         Ok(())
     }
@@ -1271,6 +1315,7 @@ impl DripGovernor {
 
         storage::archive_vote_record(&env, proposal_id, &proposal);
         storage::set_proposal_status(&env, proposal_id, storage::ProposalStatus::Cancelled);
+        storage::release_proposal_slot(&env, proposal_id, &proposal.author);
         events::proposal_cancelled_by_admin(&env, &caller, proposal_id, &reason_hash);
         Ok(())
     }
@@ -1298,6 +1343,7 @@ impl DripGovernor {
 
         storage::archive_vote_record(&env, proposal_id, &proposal);
         storage::set_proposal_status(&env, proposal_id, storage::ProposalStatus::Cancelled);
+        storage::release_proposal_slot(&env, proposal_id, &proposal.author);
         events::proposal_emergency_cancelled(&env, &caller, proposal_id);
         Ok(())
     }
@@ -1358,6 +1404,7 @@ impl DripGovernor {
 
         storage::record_veto(&env, proposal_id, &veto_record);
         storage::set_proposal_status(&env, proposal_id, storage::ProposalStatus::Vetoed);
+        storage::release_proposal_slot(&env, proposal_id, &proposal.author);
         events::proposal_vetoed(
             &env,
             proposal_id,
