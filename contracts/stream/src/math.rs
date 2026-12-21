@@ -211,6 +211,24 @@ pub fn withdrawable(env: &Env, info: &StreamInfo) -> Result<i128, Error> {
     Ok(available.max(0))
 }
 
+/// Tokens the stream still holds that have not streamed yet at the current
+/// ledger time (#1039).
+///
+/// `held` is the contract's token balance. The accrued but not yet withdrawn
+/// amount is owed to the recipient, so it is subtracted from `held`, and the
+/// result is floored at zero. A withdrawal lowers `held` and `owed` by the same
+/// amount, so it leaves the result unchanged.
+pub fn remaining_unstreamed(env: &Env, info: &StreamInfo, held: i128) -> Result<i128, Error> {
+    let streamed = streamed_amount(env, info)?;
+    let owed = streamed
+        .checked_sub(info.withdrawn)
+        .ok_or(Error::ArithmeticOverflow)?
+        .max(0);
+    held.checked_sub(owed)
+        .map(|remaining| remaining.max(0))
+        .ok_or(Error::ArithmeticOverflow)
+}
+
 /// Calculates stepped vesting amount for monthly or other periodic milestone unlocks (Issue #940).
 ///
 /// Tokens unlock in discrete steps at regular intervals rather than continuously.
@@ -638,5 +656,49 @@ mod interpolate_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod mul_div_tests {
+    use super::*;
+
+    #[test]
+    fn near_max_intermediate_product_widens_without_overflow() {
+        let env = Env::default();
+        // i128::MAX * 3 does not fit in u128, yet the quotient is exact.
+        assert_eq!(mul_div(&env, i128::MAX, 3, 3).unwrap(), i128::MAX);
+        assert_eq!(
+            mul_div(&env, i128::MAX, u128::MAX, u128::MAX).unwrap(),
+            i128::MAX
+        );
+        assert_eq!(mul_div(&env, i128::MAX - 1, 2, 2).unwrap(), i128::MAX - 1);
+    }
+
+    #[test]
+    fn results_above_i128_max_are_rejected() {
+        let env = Env::default();
+        assert_eq!(
+            mul_div(&env, i128::MAX, 2, 1),
+            Err(Error::ArithmeticOverflow)
+        );
+        assert_eq!(
+            mul_div(&env, i128::MAX, u128::MAX, 1),
+            Err(Error::ArithmeticOverflow)
+        );
+    }
+
+    #[test]
+    fn negative_value_and_zero_divisor_are_rejected() {
+        let env = Env::default();
+        assert_eq!(mul_div(&env, -1, 1, 1), Err(Error::ArithmeticOverflow));
+        assert_eq!(mul_div(&env, 1, 1, 0), Err(Error::ArithmeticOverflow));
+    }
+
+    #[test]
+    fn zero_operands_yield_zero() {
+        let env = Env::default();
+        assert_eq!(mul_div(&env, 0, u128::MAX, 1).unwrap(), 0);
+        assert_eq!(mul_div(&env, i128::MAX, 0, 1).unwrap(), 0);
     }
 }

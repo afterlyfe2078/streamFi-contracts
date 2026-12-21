@@ -817,6 +817,76 @@ fn withdraw_rejects_zero_and_negative_amount() {
     assert_eq!(s.client.try_withdraw(&-1), Err(Ok(Error::InvalidAmount)));
 }
 
+// ── Top-up accounting (#1165) ─────────────────────────────────────────────────
+
+#[test]
+fn repeated_top_ups_leave_accrued_balance_unchanged() {
+    let s = Setup::new(100, 3600, false);
+    let token_admin = token::StellarAssetClient::new(&s.env, &s.token.address);
+    token_admin.mint(&s.sender, &100_000);
+
+    s.advance_secs(100);
+    let streamed_before = s.client.streamed_total();
+    let withdrawable_before = s.client.withdrawable();
+
+    // A 1-unit top-up at the boundary, then larger follow-up top-ups.
+    s.client.top_up(&s.sender, &1);
+    s.client.top_up(&s.sender, &50_000);
+    s.client.top_up(&s.sender, &49_999);
+
+    assert_eq!(s.client.streamed_total(), streamed_before);
+    assert_eq!(s.client.withdrawable(), withdrawable_before);
+    assert_eq!(s.client.cumulative_deposited(), 360_000 + 100_000);
+    assert_eq!(
+        s.client.try_top_up(&s.sender, &0),
+        Err(Ok(Error::InvalidAmount))
+    );
+}
+
+// ── Remaining balance (#1039) ─────────────────────────────────────────────────
+
+#[test]
+fn remaining_balance_is_deposit_minus_streamed() {
+    let s = Setup::new(100, 3600, false);
+    assert_eq!(s.client.remaining_balance(), 360_000);
+
+    s.advance_secs(100);
+    assert_eq!(s.client.remaining_balance(), 360_000 - 10_000);
+
+    // A withdrawal lowers the balance and the owed amount equally, so the
+    // unstreamed remainder does not move.
+    assert_eq!(s.client.withdraw(&4_000), 4_000);
+    assert_eq!(s.client.remaining_balance(), 350_000);
+}
+
+#[test]
+fn remaining_balance_grows_with_top_up() {
+    let s = Setup::new(100, 3600, false);
+    let token_admin = token::StellarAssetClient::new(&s.env, &s.token.address);
+    token_admin.mint(&s.sender, &50_000);
+    s.client.top_up(&s.sender, &50_000);
+    assert_eq!(s.client.remaining_balance(), 410_000);
+}
+
+#[test]
+fn remaining_balance_is_zero_at_end_and_after_cancel() {
+    let s = Setup::new(100, 3600, false);
+    s.advance_secs(3600);
+    assert_eq!(s.client.remaining_balance(), 0);
+
+    let c = Setup::new(100, 3600, false);
+    c.client.cancel(&c.sender);
+    assert_eq!(c.client.remaining_balance(), 0);
+}
+
+#[test]
+fn remaining_balance_is_zero_after_clawback() {
+    let s = Setup::new(100, 3600, true);
+    s.advance_secs(1800);
+    s.client.clawback(&s.sender);
+    assert_eq!(s.client.remaining_balance(), 0);
+}
+
 // ── Empty-stream guard ───────────────────────────────────────────────────────
 
 /// Deploy a bare DripStream (bypassing the factory — allowed per ADR-001,

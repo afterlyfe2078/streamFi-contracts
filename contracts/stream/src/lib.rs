@@ -1433,6 +1433,22 @@ impl DripStream {
         math::withdrawable(&env, &info)
     }
 
+    /// Read-only: tokens the stream still holds that have not streamed yet at
+    /// the current ledger time (#1039).
+    ///
+    /// Computed from the live token balance minus the accrued, not-yet-withdrawn
+    /// amount, which is the same figure `clawback` would reclaim. Returns `0`
+    /// for a cancelled stream, whose remaining funds were already settled.
+    pub fn remaining_balance(env: Env) -> Result<i128, Error> {
+        let info = state::try_load(&env)?;
+        if info.is_cancelled() {
+            return Ok(0);
+        }
+        let token = token::Client::new(&env, &info.token);
+        let held = token.balance(&env.current_contract_address());
+        math::remaining_unstreamed(&env, &info, held)
+    }
+
     /// Configure the separately funded token pool used to reimburse keepers.
     ///
     /// Only the stream sender or its delegated operator can configure the
