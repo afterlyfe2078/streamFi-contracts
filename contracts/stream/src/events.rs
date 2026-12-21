@@ -219,6 +219,30 @@ pub fn top_up_extended(
     );
 }
 
+/// Publish the rate change made by `top_up_with_rate_recalc` (#1165), so
+/// indexers can tell a rate-preserving-schedule top-up apart from
+/// `topped_up` (same rate, same `end_time`) and `top_up_extended` (same
+/// rate, later `end_time`).
+pub fn top_up_rate_recalculated(
+    env: &Env,
+    caller: &Address,
+    added_amount: i128,
+    old_rate_per_second: i128,
+    new_rate_per_second: i128,
+) {
+    assert_non_negative_amount(env, added_amount);
+
+    let sequence = next_sequence(env);
+    env.events().publish(
+        (
+            Symbol::new(env, "TopUpRateRecalc"),
+            caller.clone(),
+            sequence,
+        ),
+        (added_amount, old_rate_per_second, new_rate_per_second),
+    );
+}
+
 /// Recipient granted `delegate` the right to call `claim_for` (#878).
 pub fn claim_delegate_set(env: &Env, recipient: &Address, delegate: &Address) {
     let sequence = next_sequence(env);

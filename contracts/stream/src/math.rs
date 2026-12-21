@@ -195,6 +195,54 @@ pub fn calculate_decay_stream(
     Ok(streamed.min(initial_amount))
 }
 
+/// Recomputes the per-second rate so `total_remaining` finishes streaming in
+/// exactly `remaining_secs`, without ever multiplying anything by a
+/// precision scalar in i128/u128 first (#1041, #1165).
+///
+/// `RoundDown` (floor) is the safe default for a top-up: the resulting
+/// `rate_per_second * remaining_secs` never exceeds `total_remaining`, so the
+/// contract never promises more than it actually holds — a little dust may
+/// be left unstreamed at `end_time` instead. `RoundUp` is available for a
+/// caller that would rather guarantee full payout and accepts the contract
+/// potentially promising a touch more than `total_remaining` (relying on
+/// `streamed_amount`'s `end_time` clamp and `withdrawable`'s saturation to
+/// stay safe at withdrawal time). The whole division happens inside `U256`,
+/// so there is no intermediate `u128` (or `i128`) overflow at any input size
+/// this function accepts.
+pub fn rate_for_remaining(
+    env: &Env,
+    total_remaining: i128,
+    remaining_secs: u64,
+    rounding: RoundingMode,
+) -> Result<i128, Error> {
+    if remaining_secs == 0 {
+        return Err(Error::InvalidTimeRange);
+    }
+    if total_remaining < 0 {
+        return Err(Error::InvalidAmount);
+    }
+    if total_remaining == 0 {
+        return Ok(0);
+    }
+
+    let numerator = U256::from_u128(env, total_remaining as u128);
+    let denominator = U256::from_u128(env, remaining_secs as u128);
+    let quotient = numerator.div(&denominator);
+    let remainder = numerator.rem_euclid(&denominator);
+    // `remainder < denominator <= u64::MAX`, so this always fits in u128.
+    let has_remainder = remainder.to_u128().ok_or(Error::ArithmeticOverflow)? != 0;
+    let result = if rounding == RoundingMode::RoundUp && has_remainder {
+        quotient.add(&U256::from_u32(env, 1))
+    } else {
+        quotient
+    };
+
+    result
+        .to_u128()
+        .and_then(|value| i128::try_from(value).ok())
+        .ok_or(Error::ArithmeticOverflow)
+}
+
 /// Returns tokens available for the recipient to withdraw right now.
 ///
 /// Computed as `streamed_amount(env, info) - info.withdrawn`, so it inherits

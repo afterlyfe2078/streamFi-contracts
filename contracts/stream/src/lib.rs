@@ -7,6 +7,7 @@ mod state;
 pub mod storage;
 #[cfg(test)]
 mod tests;
+mod topup;
 mod ttl;
 
 use soroban_sdk::{contract, contractimpl, panic_with_error, token, Address, Env, String, Symbol};
@@ -1115,9 +1116,7 @@ impl DripStream {
     }
 
     fn _top_up(env: &Env, caller: &Address, amount: i128) -> Result<(), Error> {
-        if amount <= 0 {
-            return Err(Error::InvalidAmount);
-        }
+        topup::validate_topup_amount(amount)?;
 
         let info = state::load(env);
         caller.require_auth();
@@ -1215,9 +1214,7 @@ impl DripStream {
     /// Same accounting as [`top_up`](Self::top_up), but gated on the sender's
     /// approval. The open `top_up` entry point (#690) is left unchanged.
     pub fn top_up_by_funder(env: Env, funder: Address, amount: i128) -> Result<(), Error> {
-        if amount <= 0 {
-            return Err(Error::InvalidAmount);
-        }
+        topup::validate_topup_amount(amount)?;
         state::with_guard(&env, |env| {
             if !Self::is_approved_funder(env.clone(), funder.clone()) {
                 return Err(Error::FunderNotApproved);
@@ -1332,9 +1329,7 @@ impl DripStream {
         amount: i128,
         extra_time_seconds: u64,
     ) -> Result<(), Error> {
-        if amount <= 0 {
-            return Err(Error::InvalidAmount);
-        }
+        topup::validate_topup_amount(amount)?;
         if extra_time_seconds == 0 {
             return Err(Error::InvalidTimeRange);
         }
@@ -1391,6 +1386,96 @@ impl DripStream {
             );
         }
 
+        Ok(())
+    }
+
+    /// Sender or delegated operator tops up the stream and recalculates
+    /// `rate_per_second` so the extra funds finish streaming by the
+    /// existing `end_time`, instead of extending the schedule (#1165).
+    ///
+    /// Unlike [`top_up_and_extend`](Self::top_up_and_extend), `end_time`
+    /// never moves: only the rate changes, exactly like a manual
+    /// [`change_rate`](Self::change_rate) sized to the new total. Value
+    /// already accrued under the old rate is checkpointed first, so it is
+    /// never repriced.
+    pub fn top_up_with_rate_recalc(env: Env, caller: Address, amount: i128) -> Result<(), Error> {
+        state::with_guard(&env, |env| Self::_top_up_with_rate_recalc(env, &caller, amount))
+    }
+
+    fn _top_up_with_rate_recalc(env: &Env, caller: &Address, amount: i128) -> Result<(), Error> {
+        topup::validate_topup_amount(amount)?;
+
+        let info = state::load(env);
+        require_sender_or_operator(env, caller, &info.sender)?;
+
+        ttl::bump(env);
+        ttl::extend_on_activity(env);
+        state::assert_not_cancelled(&info)?;
+
+        if info.end_time == 0 {
+            return Err(Error::InvalidTimeRange);
+        }
+
+        let now = env.ledger().timestamp();
+        if info.is_fully_vested(now) {
+            if info.is_depleted() || env.storage().instance().has(&DataKey::StreamCompleted) {
+                return Err(Error::StreamAlreadyCompleted);
+            }
+            return Err(Error::StreamEnded);
+        }
+
+        // Remaining-unstreamed is computed against the state *before* the
+        // deposit lands, then the deposit is added to it directly — reading
+        // it back after `add_cumulative_deposit` would double count, since
+        // that call also feeds `cumulative_deposited`'s own balance-based
+        // fallback.
+        let remaining_before = Self::remaining_unstreamed_balance(env.clone())?;
+
+        let tk = token::Client::new(env, &info.token);
+        let contract_addr = env.current_contract_address();
+        add_cumulative_deposit(env, &info, amount)?;
+        tk.transfer(caller, &contract_addr, &amount);
+
+        // A paused stream's new rate takes effect only once resumed, not
+        // while wall-clock time is frozen at `paused_at` — same rule as
+        // `_change_rate`.
+        let effective_change_time = if info.is_paused() { info.paused_at } else { now };
+
+        let remaining_after = remaining_before
+            .checked_add(amount)
+            .ok_or(Error::ArithmeticOverflow)?;
+        let remaining_secs = info
+            .end_time
+            .checked_sub(effective_change_time)
+            .ok_or(Error::ArithmeticOverflow)?;
+
+        // Round down: the new rate never promises more than
+        // `remaining_after` actually holds, leaving at most a few seconds'
+        // worth of dust unstreamed at `end_time` rather than ever risking a
+        // withdrawal the vault can't cover.
+        let new_rate = math::rate_for_remaining(
+            env,
+            remaining_after,
+            remaining_secs,
+            math::RoundingMode::RoundDown,
+        )?;
+
+        // Checkpoint value already earned under the old rate, exactly like
+        // `_change_rate`, so it is never retroactively repriced.
+        let accrued = math::streamed_amount(env, &info)?;
+        let old_rate = info.rate_per_second;
+        let mut updated = info.clone();
+        updated.rate_per_second = new_rate;
+        state::save(env, &updated);
+        env.storage().instance().set(
+            &DataKey::RateCheckpoint,
+            &RateCheckpoint {
+                accrued,
+                at: effective_change_time,
+            },
+        );
+
+        events::top_up_rate_recalculated(env, caller, amount, old_rate, new_rate);
         Ok(())
     }
 
@@ -2435,6 +2520,26 @@ impl DripStream {
     /// `streamed_amount` math.
     pub fn total_streamed(env: Env) -> Result<i128, Error> {
         Self::streamed_total(env)
+    }
+
+    /// Read-only: how much of the total deposit has not yet streamed to the
+    /// recipient, as of the current ledger time (#1039).
+    ///
+    /// This is `cumulative_deposited - streamed_total`, not a withdrawable
+    /// balance: tokens that have streamed but not yet been withdrawn are
+    /// already excluded, since they are no longer "unstreamed". Zero for a
+    /// cancelled stream, matching `streamed_total`'s own zero-after-cancel
+    /// behavior.
+    pub fn remaining_unstreamed_balance(env: Env) -> Result<i128, Error> {
+        let info = state::try_load(&env)?;
+        if info.is_cancelled() {
+            return Ok(0);
+        }
+        let deposited = cumulative_deposited(&env, &info)?;
+        let streamed = math::streamed_amount(&env, &info)?;
+        deposited
+            .checked_sub(streamed)
+            .ok_or(Error::ArithmeticOverflow)
     }
 
     /// Read-only: full stream state.

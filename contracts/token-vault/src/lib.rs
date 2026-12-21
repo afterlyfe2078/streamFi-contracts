@@ -1,5 +1,6 @@
 #![no_std]
 
+mod allowlist;
 mod errors;
 mod events;
 mod storage;
@@ -18,13 +19,14 @@ use storage::{
     get_pending_owner, get_pending_owner_proposed_at, get_pending_owner_proposer, get_strategy_swept,
     get_stream_reserve, get_token, get_token_account_balance, get_token_max_limit,
     get_token_min_deposit, increment_fee_balance, increment_stream_reserve,
-    increment_token_reserved_total, is_paused, is_strategy_approved,
+    increment_token_reserved_total, is_allowlist_enabled, is_paused, is_strategy_approved,
     is_stream_authorized as store_is_stream_authorized, is_token_approved, record_vault_balance,
     remove_emergency_migration, remove_operator, remove_pending_owner, remove_pending_owner_proposed_at,
-    remove_pending_owner_proposer, reserved_balance_for_token, set_depositor_token_balance,
-    set_emergency_admin, set_emergency_migration, set_max_limit, set_operator,
-    set_operator_withdraw_limit, set_owner, set_owner_proposal_ttl as store_owner_proposal_ttl,
-    set_paused, set_pending_owner, set_pending_owner_proposed_at, set_pending_owner_proposer,
+    remove_pending_owner_proposer, reserved_balance_for_token, set_allowlist_enabled,
+    set_depositor_token_balance, set_emergency_admin, set_emergency_migration, set_max_limit,
+    set_operator, set_operator_withdraw_limit, set_owner,
+    set_owner_proposal_ttl as store_owner_proposal_ttl, set_paused, set_pending_owner,
+    set_pending_owner_proposed_at, set_pending_owner_proposer,
     set_strategy_approved, set_strategy_swept, set_stream_authorized, set_token,
     set_token_account_balance, set_token_approved, set_token_max_limit, set_token_min_deposit,
     tracked_liability_for_token, DataKey, EmergencyMigration,
@@ -1027,9 +1029,7 @@ impl TokenVault {
                 return Err(Error::DepositExceedsMax);
             }
 
-            if !is_token_approved(&env, &token) {
-                return Err(Error::TokenNotApprovedForVault);
-            }
+            allowlist::assert_token_allowed(&env, &token)?;
             let min_deposit = get_token_min_deposit(&env, &token);
             if min_deposit > 0 && amount < min_deposit {
                 return Err(Error::DepositBelowMin);
@@ -1351,6 +1351,26 @@ impl TokenVault {
         is_token_approved(&env, &token)
     }
 
+    /// Owner-only toggle for whether the token allowlist is enforced on
+    /// deposits at all (#1168). Defaults to enforced; disabling it makes the
+    /// vault accept any SEP-41 token without `approve_token` pre-approval.
+    pub fn set_allowlist_enabled(env: Env, caller: Address, enabled: bool) -> Result<(), Error> {
+        assert_not_paused(&env)?;
+        let owner = get_owner(&env).ok_or(Error::NotInitialized)?;
+        if caller != owner {
+            return Err(Error::NotAuthorized);
+        }
+        caller.require_auth();
+        set_allowlist_enabled(&env, enabled);
+        bump_instance(&env);
+        Ok(())
+    }
+
+    /// Whether the token allowlist is currently enforced on deposits (#1168).
+    pub fn is_allowlist_enabled(env: Env) -> bool {
+        is_allowlist_enabled(&env)
+    }
+
     /// Renew every tracked, still-present persistent token balance and limit key.
     ///
     /// This is permissionless so keepers can preserve balances during long pauses.
@@ -1385,9 +1405,7 @@ impl TokenVault {
                 return Err(Error::DepositExceedsMax);
             }
             let token = get_token(&env).ok_or(Error::NotInitialized)?;
-            if !is_token_approved(&env, &token) {
-                return Err(Error::TokenNotApprovedForVault);
-            }
+            allowlist::assert_token_allowed(&env, &token)?;
             let min_deposit = get_token_min_deposit(&env, &token);
             if min_deposit > 0 && amount < min_deposit {
                 return Err(Error::DepositBelowMin);
