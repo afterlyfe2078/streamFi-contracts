@@ -11,6 +11,7 @@ pub mod storage;
 #[cfg(test)]
 mod tests;
 pub mod ttl;
+pub use self::pause::PausedReason;
 
 // Import `token` as `tok` to avoid shadowing by any `token: Address` parameter.
 use soroban_sdk::{
@@ -342,6 +343,16 @@ impl DripFactory {
         // ── All validation passed — safe to touch state now ──────────────
         ttl::bump_instance(&env);
 
+        // ── Increment global total stream counter (#1066) ─────────────────
+        let total_count: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalStreamCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalStreamCount, &(total_count + 1));
+
         // ── Pull deposit + protocol fee from sender ──────────────────────
         // Using the aliased `tok` to avoid any future shadowing issues.
         let tk = tok::Client::new(&env, &token);
@@ -511,6 +522,10 @@ impl DripFactory {
         // Reverse-lookup index: streams deployed for this token (Issue #900).
         // Batch creation reaches this path too, so it is covered.
         index::append_token_index(&env, &token, &stream_addr);
+
+        // Extend instance and persistent index TTLs during stream deployment
+        ttl::bump_instance(&env);
+        ttl::bump_persistent_bucket(&env);
 
         env.storage().instance().set(&DataKey::CreateLock, &false);
         Ok(stream_id)
@@ -1312,7 +1327,7 @@ impl DripFactory {
         // registry doesn't silently archive during an emergency-pause idle
         // period.
         ttl::bump_persistent_bucket(&env);
-        pause::set_paused(&env, true);
+        pause::set_paused_with_reason(&env, true, 1 /* Reason: emergency halt */);
         // Emit a positive signal of the transition so off-chain indexers and
         // relayers can confirm the halt committed (see `events::paused`),
         // rather than inferring it from a bare `Ok` that a dropped or
@@ -1339,7 +1354,7 @@ impl DripFactory {
         // registry doesn't silently archive while the protocol is coming
         // back online and `create_stream` hasn't yet resumed.
         ttl::bump_persistent_bucket(&env);
-        pause::set_paused(&env, false);
+        pause::set_paused_with_reason(&env, false, 0 /* Reason: unspecified */);
         // Emit a positive signal of the transition so off-chain infra can
         // confirm creation resumed (see `events::unpaused`).
         events::unpaused(&env, &governor, env.ledger().timestamp());
@@ -1380,6 +1395,14 @@ impl DripFactory {
     /// enforce the halt on withdrawals as well as creation.
     pub fn is_paused(env: Env) -> bool {
         pause::is_paused(&env)
+    }
+
+    /// Read-only: whether the factory is paused together with its reason (#1064).
+    ///
+    /// Returns a tuple of `(paused, reason)` where `reason` is `None` when
+    /// the factory is not paused, or `Some(PausedReason { reason_code, timestamp })`.
+    pub fn is_paused_with_reason(env: Env) -> (bool, Option<PausedReason>) {
+        pause::is_paused_with_reason(&env)
     }
 
     /// Read-only: combined factory status (pause state and protocol fee bps).

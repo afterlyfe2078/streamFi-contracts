@@ -204,6 +204,14 @@ pub enum DataKey {
     /// Value: `Address` — the proposed new admin address (zero address if no pending transfer)
     PendingAdmin,
 
+    /// **Instance storage.** Total number of streams ever created (#1066).
+    /// Key: `DataKey::TotalStreamCount` (no inner type, discriminant only)
+    /// Value: `u64` — cumulative count across all time (never decrements)
+    TotalStreamCount,
+
+    /// **Instance storage.** Reason code and timestamp for the active emergency pause (#1064).
+    PausedReason,
+
     /// **Persistent storage.** Maps stream ID to its deployed contract address.
     /// Key: `DataKey::StreamAddr(u64)` — the stream's unique ID
     /// Value: `Address` — the on-chain address of the deployed DripStream contract

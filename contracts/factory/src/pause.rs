@@ -32,6 +32,16 @@ pub enum PauseType {
     FullEmergency = 2,
 }
 
+/// A pause reason code and its associated timestamp (#1064).
+///
+/// Reason codes are defined by the protocol; 0 means "unspecified / generic".
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PausedReason {
+    pub reason_code: u32,
+    pub timestamp: u64,
+}
+
 /// Reads the current granular pause level.
 pub fn pause_level(env: &Env) -> PauseType {
     if let Some(level) = env.storage().instance().get(&DataKey::PauseLevel) {
@@ -58,7 +68,24 @@ pub fn is_paused(env: &Env) -> bool {
     pause_level(env) != PauseType::Unpaused
 }
 
+/// Reads the emergency-pause flag and its associated reason (#1064).
+pub fn is_paused_with_reason(env: &Env) -> (bool, Option<PausedReason>) {
+    if !is_paused(env) {
+        return (false, None);
+    }
+    let reason: PausedReason = env
+        .storage()
+        .instance()
+        .get(&DataKey::PausedReason)
+        .unwrap_or(PausedReason {
+            reason_code: 0,
+            timestamp: 0,
+        });
+    (true, Some(reason))
+}
+
 /// Writes the emergency-pause flag directly to instance storage.
+#[allow(dead_code)]
 pub fn set_paused(env: &Env, paused: bool) {
     let level = if paused {
         PauseType::FullEmergency
@@ -66,6 +93,22 @@ pub fn set_paused(env: &Env, paused: bool) {
         PauseType::Unpaused
     };
     set_pause_level(env, level);
+}
+
+/// Writes the emergency-pause flag and reason directly to instance storage (#1064).
+pub fn set_paused_with_reason(env: &Env, paused: bool, reason_code: u32) {
+    set_paused(env, paused);
+    if paused {
+        env.storage().instance().set(
+            &DataKey::PausedReason,
+            &PausedReason {
+                reason_code,
+                timestamp: env.ledger().timestamp(),
+            },
+        );
+    } else {
+        env.storage().instance().remove(&DataKey::PausedReason);
+    }
 }
 
 /// The flags a global level imposes.

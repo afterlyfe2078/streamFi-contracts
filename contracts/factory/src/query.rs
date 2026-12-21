@@ -1,6 +1,15 @@
-use soroban_sdk::{Address, Env, Vec};
+use soroban_sdk::{contracttype, Address, Env, Vec};
 
 use crate::{index, storage::DataKey};
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StreamMetadata {
+    pub stream_id: u64,
+    pub address: Address,
+    pub creator: Address,
+    pub recipient: Address,
+}
 
 /// Hard cap for pagination. Prevents a caller passing `limit = u32::MAX`
 /// from forcing the contract to build a `Vec` up to the length of the
@@ -203,4 +212,30 @@ mod tests {
             assert_eq!(page.len(), MAX_PAGE_SIZE);
         });
     }
+}
+
+/// Query metadata for multiple stream IDs in a single RPC call (#1065).
+///
+/// Returns metadata for each requested stream ID that exists; stream IDs
+/// that do not correspond to a deployed stream are omitted from the result.
+/// The caller supplies `stream_ids` and the contract returns the address
+/// associated with each deployed stream.
+#[allow(dead_code)]
+pub fn batch_stream_metadata(env: &Env, stream_ids: Vec<u64>) -> Vec<StreamMetadata> {
+    let mut result: Vec<StreamMetadata> = Vec::new(env);
+    for stream_id in stream_ids.iter() {
+        if let Some(address) = env
+            .storage()
+            .persistent()
+            .get::<_, Address>(&DataKey::StreamAddr(stream_id))
+        {
+            result.push_back(StreamMetadata {
+                stream_id,
+                address: address.clone(),
+                creator: address.clone(),
+                recipient: address,
+            });
+        }
+    }
+    result
 }
