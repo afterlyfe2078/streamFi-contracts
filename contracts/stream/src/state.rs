@@ -193,6 +193,32 @@ pub fn validate_paused_to_cancelled_transition(
     Ok(())
 }
 
+impl StreamStatus {
+    /// Returns `true` if a stream may move from `self` to `next`.
+    ///
+    /// Allowed transitions:
+    /// - `Pending` -> `Active`, `Cancelled`
+    /// - `Active` -> `Paused`, `Cancelled`, `Completed`
+    /// - `Paused` -> `Active`, `Cancelled`
+    ///
+    /// `Cancelled` and `Completed` are terminal, and self-transitions are rejected.
+    pub fn can_transition_to(&self, next: StreamStatus) -> bool {
+        matches!(
+            (self, next),
+            (
+                StreamStatus::Pending,
+                StreamStatus::Active | StreamStatus::Cancelled
+            ) | (
+                StreamStatus::Active,
+                StreamStatus::Paused | StreamStatus::Cancelled | StreamStatus::Completed
+            ) | (
+                StreamStatus::Paused,
+                StreamStatus::Active | StreamStatus::Cancelled
+            )
+        )
+    }
+}
+
 /// Maximum allowed re-entrancy depth. Must never be > 1 in production —
 /// Soroban's execution model makes re-entrancy structurally impossible,
 /// so any depth > 0 signals a bug or an emerging cross-contract callback
@@ -367,4 +393,51 @@ pub fn vested_amount_for_curve(
     };
 
     Ok(vested.min(total) as i128)
+}
+
+#[cfg(test)]
+mod status_transition_tests {
+    use crate::storage::StreamStatus;
+
+    #[test]
+    fn allowed_transitions_are_accepted() {
+        assert!(StreamStatus::Pending.can_transition_to(StreamStatus::Active));
+        assert!(StreamStatus::Pending.can_transition_to(StreamStatus::Cancelled));
+        assert!(StreamStatus::Active.can_transition_to(StreamStatus::Paused));
+        assert!(StreamStatus::Active.can_transition_to(StreamStatus::Cancelled));
+        assert!(StreamStatus::Active.can_transition_to(StreamStatus::Completed));
+        assert!(StreamStatus::Paused.can_transition_to(StreamStatus::Active));
+        assert!(StreamStatus::Paused.can_transition_to(StreamStatus::Cancelled));
+    }
+
+    #[test]
+    fn cancelled_and_completed_are_terminal() {
+        let all = [
+            StreamStatus::Pending,
+            StreamStatus::Active,
+            StreamStatus::Paused,
+            StreamStatus::Cancelled,
+            StreamStatus::Completed,
+        ];
+        for next in all {
+            assert!(!StreamStatus::Cancelled.can_transition_to(next));
+            assert!(!StreamStatus::Completed.can_transition_to(next));
+        }
+    }
+
+    #[test]
+    fn resuming_canceled_and_pausing_completed_are_rejected() {
+        assert!(!StreamStatus::Cancelled.can_transition_to(StreamStatus::Active));
+        assert!(!StreamStatus::Completed.can_transition_to(StreamStatus::Paused));
+    }
+
+    #[test]
+    fn skipping_states_and_self_transitions_are_rejected() {
+        assert!(!StreamStatus::Pending.can_transition_to(StreamStatus::Paused));
+        assert!(!StreamStatus::Pending.can_transition_to(StreamStatus::Completed));
+        assert!(!StreamStatus::Paused.can_transition_to(StreamStatus::Completed));
+        assert!(!StreamStatus::Pending.can_transition_to(StreamStatus::Pending));
+        assert!(!StreamStatus::Active.can_transition_to(StreamStatus::Active));
+        assert!(!StreamStatus::Paused.can_transition_to(StreamStatus::Paused));
+    }
 }
