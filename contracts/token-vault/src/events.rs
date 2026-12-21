@@ -357,3 +357,142 @@ pub fn swept_to_strategy(
 pub fn vault_keys_refreshed(env: &Env, count: u32) {
     env.events().publish((symbol_short!("keys_ttl"),), count);
 }
+
+/// Event data payload for a per-stream reserve deposit (#1074, #1154).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StreamReserveDeposit {
+    pub stream: Address,
+    pub token: Address,
+    pub from: Address,
+    pub amount: i128,
+    pub new_stream_reserve: i128,
+    pub timestamp: u64,
+}
+
+/// Emitted by `reserve_for_stream` after funds are transferred in and reserved (#1154).
+///
+/// Topics: `("StreamReserveDeposit", stream, token)`
+/// Data:   `StreamReserveDeposit { stream, token, from, amount, new_stream_reserve, timestamp }`
+pub fn stream_reserve_deposited(
+    env: &Env,
+    stream: &Address,
+    token: &Address,
+    from: &Address,
+    amount: i128,
+    new_stream_reserve: i128,
+) {
+    let payload = StreamReserveDeposit {
+        stream: stream.clone(),
+        token: token.clone(),
+        from: from.clone(),
+        amount,
+        new_stream_reserve,
+        timestamp: env.ledger().timestamp(),
+    };
+    env.events().publish(
+        (
+            Symbol::new(env, "StreamReserveDeposit"),
+            stream.clone(),
+            token.clone(),
+        ),
+        payload,
+    );
+}
+
+/// Event data payload for a per-stream reserve release (#1074, #1154).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StreamReserveRelease {
+    pub stream: Address,
+    pub token: Address,
+    pub to: Address,
+    pub amount: i128,
+    pub remaining_stream_reserve: i128,
+    pub timestamp: u64,
+}
+
+/// Emitted by `stream_withdraw` after reserved funds are released and paid out (#1154).
+///
+/// Topics: `("StreamReserveRelease", stream, token)`
+/// Data:   `StreamReserveRelease { stream, token, to, amount, remaining_stream_reserve, timestamp }`
+pub fn stream_reserve_released(
+    env: &Env,
+    stream: &Address,
+    token: &Address,
+    to: &Address,
+    amount: i128,
+    remaining_stream_reserve: i128,
+) {
+    let payload = StreamReserveRelease {
+        stream: stream.clone(),
+        token: token.clone(),
+        to: to.clone(),
+        amount,
+        remaining_stream_reserve,
+        timestamp: env.ledger().timestamp(),
+    };
+    env.events().publish(
+        (
+            Symbol::new(env, "StreamReserveRelease"),
+            stream.clone(),
+            token.clone(),
+        ),
+        payload,
+    );
+}
+
+/// Event data payload for a protocol-fee sweep lifecycle step (#1075, #1154).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProtocolFeeEvent {
+    pub token: Address,
+    pub counterparty: Address,
+    pub amount: i128,
+    pub new_fee_balance: i128,
+    pub timestamp: u64,
+}
+
+/// Emitted by `accrue_protocol_fee` after fee funds are transferred into the vault (#1154).
+///
+/// Topics: `("ProtocolFeeAccrued", token)`
+/// Data:   `ProtocolFeeEvent { token, counterparty: from, amount, new_fee_balance, timestamp }`
+pub fn protocol_fee_accrued(
+    env: &Env,
+    token: &Address,
+    from: &Address,
+    amount: i128,
+    new_fee_balance: i128,
+) {
+    let payload = ProtocolFeeEvent {
+        token: token.clone(),
+        counterparty: from.clone(),
+        amount,
+        new_fee_balance,
+        timestamp: env.ledger().timestamp(),
+    };
+    env.events()
+        .publish((Symbol::new(env, "ProtocolFeeAccrued"), token.clone()), payload);
+}
+
+/// Emitted by `claim_protocol_fees` after accrued fees are paid out (#1154).
+///
+/// Topics: `("ProtocolFeeClaimed", token)`
+/// Data:   `ProtocolFeeEvent { token, counterparty: to, amount, new_fee_balance: remaining, timestamp }`
+pub fn protocol_fee_claimed(
+    env: &Env,
+    token: &Address,
+    to: &Address,
+    amount: i128,
+    remaining_fee_balance: i128,
+) {
+    let payload = ProtocolFeeEvent {
+        token: token.clone(),
+        counterparty: to.clone(),
+        amount,
+        new_fee_balance: remaining_fee_balance,
+        timestamp: env.ledger().timestamp(),
+    };
+    env.events()
+        .publish((Symbol::new(env, "ProtocolFeeClaimed"), token.clone()), payload);
+}

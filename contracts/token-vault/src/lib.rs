@@ -22,14 +22,14 @@ use storage::{
     increment_token_reserved_total, is_allowlist_enabled, is_paused, is_strategy_approved,
     is_stream_authorized as store_is_stream_authorized, is_token_approved, record_vault_balance,
     remove_emergency_migration, remove_operator, remove_pending_owner, remove_pending_owner_proposed_at,
-    remove_pending_owner_proposer, reserved_balance_for_token, set_allowlist_enabled,
-    set_depositor_token_balance, set_emergency_admin, set_emergency_migration, set_max_limit,
-    set_operator, set_operator_withdraw_limit, set_owner,
+    remove_pending_owner_proposer, reserved_and_available_balance, reserved_balance_for_token,
+    set_allowlist_enabled, set_depositor_token_balance, set_emergency_admin, set_emergency_migration,
+    set_max_limit, set_operator, set_operator_withdraw_limit, set_owner,
     set_owner_proposal_ttl as store_owner_proposal_ttl, set_paused, set_pending_owner,
-    set_pending_owner_proposed_at, set_pending_owner_proposer,
-    set_strategy_approved, set_strategy_swept, set_stream_authorized, set_token,
-    set_token_account_balance, set_token_approved, set_token_max_limit, set_token_min_deposit,
-    tracked_liability_for_token, DataKey, EmergencyMigration,
+    set_pending_owner_proposed_at, set_pending_owner_proposer, set_strategy_approved,
+    set_strategy_swept, set_stream_authorized, set_token, set_token_account_balance,
+    set_token_approved, set_token_max_limit, set_token_min_deposit, tracked_liability_for_token,
+    DataKey, EmergencyMigration,
 };
 use ttl::bump_instance;
 
@@ -1183,6 +1183,20 @@ impl TokenVault {
         token::Client::new(&env, &token).balance(&env.current_contract_address())
     }
 
+    /// Read-only: `(reserved, available)` for `token` (#1153).
+    ///
+    /// `reserved` is the running total locked across every stream's
+    /// `StreamReserve` entry for this token (see `reserve_for_stream` /
+    /// `stream_withdraw`). `available` is what remains of the vault's actual
+    /// on-chain balance of `token` once that reserved amount is set aside —
+    /// e.g. accrued protocol fees, or headroom for new reservations. It can
+    /// never be negative: a vault that is under-collateralized relative to
+    /// its own reserve bookkeeping reports `0` available rather than wrapping.
+    pub fn reserved_vs_available_balance(env: Env, token: Address) -> (i128, i128) {
+        let actual = token::Client::new(&env, &token).balance(&env.current_contract_address());
+        reserved_and_available_balance(&env, &token, actual)
+    }
+
     /// Read-only solvency check for one token.
     ///
     /// Returns `(actual_balance, required_balance)`: what the vault holds of
@@ -1708,6 +1722,7 @@ impl TokenVault {
             }
             record_vault_balance(&env, &token, after);
             bump_instance(&env);
+            events::stream_reserve_deposited(&env, &stream, &token, &from, amount, next);
             Ok(next)
         })
     }
@@ -1753,6 +1768,7 @@ impl TokenVault {
             }
             record_vault_balance(&env, &token, after);
             bump_instance(&env);
+            events::stream_reserve_released(&env, &stream, &token, &to, amount, remaining);
             Ok(remaining)
         })
     }
@@ -1791,6 +1807,7 @@ impl TokenVault {
             }
             record_vault_balance(&env, &token, after);
             bump_instance(&env);
+            events::protocol_fee_accrued(&env, &token, &from, amount, total);
             Ok(total)
         })
     }
@@ -1829,6 +1846,7 @@ impl TokenVault {
             }
             record_vault_balance(&env, &token, after);
             bump_instance(&env);
+            events::protocol_fee_claimed(&env, &token, &to, amount, remaining);
             Ok(remaining)
         })
     }

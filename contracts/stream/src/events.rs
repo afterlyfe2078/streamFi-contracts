@@ -162,6 +162,20 @@ pub fn resumed(env: &Env, initiator: &Address, resumed_at: u64) {
     );
 }
 
+/// Emitted by `auto_resume` — same effect as `resumed`, but with no
+/// initiator address since the call is permissionless (#1161).
+pub fn auto_resumed(env: &Env, resumed_at: u64) {
+    let sequence = next_sequence(env);
+    env.events().publish(
+        (
+            symbol_short!("autorsme"),
+            env.current_contract_address(),
+            sequence,
+        ),
+        resumed_at,
+    );
+}
+
 pub fn topped_up(env: &Env, sender: &Address, amount: i128, new_balance: i128) {
     assert_non_negative_amount(env, amount);
     assert_non_negative_amount(env, new_balance);

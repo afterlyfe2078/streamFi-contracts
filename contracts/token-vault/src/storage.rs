@@ -64,7 +64,7 @@ pub enum DataKey {
     FeeBalance(Address),
     /// Allowlist of verified stream contracts authorized to trigger vault withdrawals (#1072).
     AuthorizedStream(Address),
-    /// Aggregate reserved amount per token (stream reserves + accrued protocol fees) (#1070).
+    /// Aggregate reserved amount per token (stream reserves + accrued protocol fees) (#1070, #1153).
     TokenReservedTotal(Address),
     /// Whether `ApprovedToken` is actually enforced on deposits (#1168).
     ///
@@ -553,6 +553,15 @@ pub fn decrement_stream_reserve(
         .ok_or(Error::ArithmeticOverflow)?;
     set_stream_reserve(env, stream, token, next);
     Ok(next)
+}
+
+/// Returns `(reserved, available)` for `token`: how much is reserved across every
+/// stream right now, and how much of the vault's actual on-chain balance of
+/// `token` is not reserved and therefore free (e.g. for fees or new reservations) (#1153).
+pub fn reserved_and_available_balance(env: &Env, token: &Address, actual_balance: i128) -> (i128, i128) {
+    let reserved = get_token_reserved_total(env, token);
+    let available = actual_balance.saturating_sub(reserved);
+    (reserved, available)
 }
 
 /// Returns `true` if `stream` is registered in the authorized-stream allowlist (#1072).

@@ -3,6 +3,7 @@
 mod errors;
 mod events;
 mod math;
+mod pause;
 mod state;
 pub mod storage;
 #[cfg(test)]
@@ -12,7 +13,7 @@ mod ttl;
 
 use soroban_sdk::{contract, contractimpl, panic_with_error, token, Address, Env, String, Symbol};
 
-use drip_common::{is_zero_address, pause};
+use drip_common::{is_zero_address, pause as common_pause};
 
 pub use errors::Error;
 pub use storage::{
@@ -61,7 +62,7 @@ pub struct DripStream;
 /// record — the same gate the factory, governor, oracle, and vault run
 /// (issue #650).
 fn require_not_paused(info: &StreamInfo) -> Result<(), Error> {
-    pause::require_not_paused_flag(info.is_paused()).map_err(|_| Error::NotPaused)
+    common_pause::require_not_paused_flag(info.is_paused()).map_err(|_| Error::NotPaused)
 }
 
 /// Check that `caller` is either the stream's `sender` or a delegated
@@ -951,9 +952,46 @@ impl DripStream {
         require_sender_or_operator(env, caller, &info.sender)?;
 
         let now = env.ledger().timestamp();
-        let paused_duration = now
-            .checked_sub(info.paused_at)
-            .ok_or(Error::ArithmeticOverflow)?;
+        Self::_apply_resume(env, &info, now)?;
+        events::resumed(env, caller, now);
+        Ok(())
+    }
+
+    /// Permissionless safety valve: resumes a stream that is still inside the
+    /// safe pause window, without requiring the sender or operator to act.
+    ///
+    /// Resuming never moves funds or changes who can withdraw what — it only
+    /// shifts timestamps forward by the elapsed pause duration and clears the
+    /// pause flag — so letting any keeper trigger it is safe, and protects a
+    /// stream whose sender has gone quiet from drifting towards the point
+    /// where `resume()` itself would start refusing to run (#1161).
+    pub fn auto_resume(env: Env) -> Result<(), Error> {
+        state::with_guard(&env, |env| Self::_auto_resume(env))
+    }
+
+    fn _auto_resume(env: &Env) -> Result<(), Error> {
+        ttl::bump(env);
+
+        let info = state::load(env);
+        state::assert_not_cancelled(&info)?;
+        if !info.is_paused() {
+            return Err(Error::NotPaused);
+        }
+
+        let now = env.ledger().timestamp();
+        Self::_apply_resume(env, &info, now)?;
+        events::auto_resumed(env, now);
+        Ok(())
+    }
+
+    /// Shared tail of `resume()` and `auto_resume()`: validates the pause is
+    /// still within `pause::MAX_PAUSE_SECS`, shifts every clock forward by the
+    /// elapsed pause duration, clears the pause flag, and persists the result.
+    /// Returns the elapsed pause duration applied.
+    fn _apply_resume(env: &Env, info: &StreamInfo, now: u64) -> Result<u64, Error> {
+        // Computes the elapsed pause duration and, in the same step, enforces
+        // the maximum safe pause duration cap — see `pause::checked_pause_duration`.
+        let paused_duration = pause::checked_pause_duration(now, info.paused_at)?;
 
         // If a rate change has already become active, move its accrual
         // checkpoint forward by the paused duration just like start/end time.
@@ -973,15 +1011,6 @@ impl DripStream {
                     .instance()
                     .set(&DataKey::RateCheckpoint, &checkpoint);
             }
-        }
-
-        // A stream that stays paused beyond the protocol's safe grace window is
-        // at risk of instance-storage archival; reject the resume before the host
-        // turns this into the opaque "entry archived" error path. The same
-        // threshold is used by `force_cancel()` to keep the contract-level safety
-        // policy consistent across both recovery flows.
-        if paused_duration > ttl::MAX_PAUSE_SECS {
-            return Err(Error::PauseThresholdNotMet);
         }
 
         // Shift start_time forward by paused duration so paused time doesn't
@@ -1009,9 +1038,18 @@ impl DripStream {
             ttl::bump_for_remaining(env, updated.end_time.saturating_sub(now));
         }
 
-        events::resumed(env, caller, now);
         events::stream_resumed(env, now);
-        Ok(())
+        Ok(paused_duration)
+    }
+
+    /// Read-only: whether the stream, if currently paused, is still inside
+    /// the safe window where `resume()` / `auto_resume()` would succeed (#1161).
+    pub fn is_safe_to_resume(env: Env) -> bool {
+        let info = state::load(&env);
+        if !info.is_paused() {
+            return false;
+        }
+        pause::is_safe_to_resume(env.ledger().timestamp(), info.paused_at)
     }
 
     /// Sender or delegated operator changes the stream's payout rate.

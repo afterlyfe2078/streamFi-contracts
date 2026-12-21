@@ -23,6 +23,7 @@ mod events;
 mod role;
 mod storage;
 mod tests;
+mod timelock;
 mod ttl;
 
 use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, String, Symbol, Vec};
@@ -115,6 +116,15 @@ fn proposal_eta(proposal: &storage::Proposal) -> u64 {
         .saturating_sub(proposal.execution_window_secs)
 }
 
+/// `true` while `proposal` is inside its executable window right now.
+fn proposal_in_grace_period(env: &Env, proposal: &storage::Proposal) -> bool {
+    timelock::is_within_grace_period(
+        env.ledger().timestamp(),
+        proposal_eta(proposal),
+        proposal.expires_at,
+    )
+}
+
 fn cast_ballot(
     env: Env,
     voter: Address,
@@ -137,7 +147,7 @@ fn cast_ballot(
         return Err(Error::ProposalNotPending);
     }
 
-    if env.ledger().timestamp() > proposal.expires_at {
+    if timelock::has_expired(env.ledger().timestamp(), proposal.expires_at) {
         return Err(Error::ProposalExpired);
     }
 
@@ -1022,9 +1032,7 @@ impl DripGovernor {
         actions: Vec<Action>,
     ) -> Result<u64, Error> {
         role::require_role(&env, &caller, Role::Admin)?;
-        if execution_window_secs == 0 {
-            return Err(Error::InvalidParam);
-        }
+        timelock::validate_grace_period(execution_window_secs)?;
         let stake_config = config::load(&env)?;
         if storage::active_proposals(&env, &caller) >= stake_config.max_active_proposals_per_user {
             return Err(Error::TooManyActiveProposals);
@@ -1040,12 +1048,11 @@ impl DripGovernor {
         let delay = stake_config
             .timelock_delay_secs
             .max(Self::MIN_EXECUTION_DELAY);
-        let lifetime = delay
-            .checked_add(execution_window_secs)
-            .ok_or(Error::InvalidParam)?;
         let created_at = env.ledger().timestamp();
-        let expires_at = created_at
-            .checked_add(lifetime)
+        let eta = timelock::compute_eta(created_at, delay)?;
+        let expires_at = timelock::compute_expiry(eta, execution_window_secs)?;
+        let lifetime = expires_at
+            .checked_sub(created_at)
             .ok_or(Error::InvalidParam)?;
         ttl::extend_for_proposal(&env, stake_config.voting_period_ledgers, lifetime)?;
         let token = stake_config
@@ -1143,6 +1150,14 @@ impl DripGovernor {
         Ok(proposal_eta(&proposal))
     }
 
+    /// Read-only: whether `proposal_id` is inside its executable (grace-period)
+    /// window right now — on or after its `eta`, and not yet past its
+    /// `expires_at` (#1158).
+    pub fn is_in_grace_period(env: Env, proposal_id: u64) -> Result<bool, Error> {
+        let proposal = storage::load_proposal(&env, proposal_id).ok_or(Error::ProposalNotFound)?;
+        Ok(proposal_in_grace_period(&env, &proposal))
+    }
+
     /// Read-only: whether `voter` already holds a vote receipt for `proposal_id`.
     ///
     /// Every ballot type (for, against, abstain) writes the same receipt, so a
@@ -1219,10 +1234,10 @@ impl DripGovernor {
         }
 
         let now = env.ledger().timestamp();
-        if now > proposal.expires_at {
+        if timelock::has_expired(now, proposal.expires_at) {
             return Err(Error::ProposalExpired);
         }
-        if now < proposal_eta(&proposal) {
+        if !timelock::timelock_elapsed(now, proposal_eta(&proposal)) {
             return Err(Error::TimelockNotMet);
         }
 
